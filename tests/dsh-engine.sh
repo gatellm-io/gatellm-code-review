@@ -355,7 +355,7 @@ summary="$(compose summarize multi)"
 assert_contains "compose: summary reads the reviews" "$summary" "./claude-reviews/"
 assert_contains "compose: summary applies the caller guidelines" "$summary" "<review-guidelines>"
 assert_contains "compose: summary posts exactly one comment" "$summary" "exactly one"
-assert_contains "compose: summary carries the marker" "$summary" "<!-- gatellm-code-review:dsh -->"
+assert_contains "compose: summary carries the marker" "$summary" "<!-- gatellm-code-review:summary:"
 
 # User input must stay inert text.
 injected="$(ROLE=review MODE=single REPO='o/r' PR_NUMBER='7' REVIEW_PROMPT='x' \
@@ -563,7 +563,7 @@ assert_eq "run: an unscrubbable diagnostics file does not fail the turn" 0 "$sta
 # Pin the per-file branch specifically: the generic "Could not redact
 # credentials" prefix is also printed when the scrubber cannot be built at all.
 assert_contains "run: the per-file redaction failure is announced" \
-  "$(cat "$tmpdir/out")" "removed it from the uploaded diagnostics"
+  "$(cat "$tmpdir/out")" "removed it from the published diagnostics"
 assert_not_contains "run: a per-file failure does not block the whole upload" \
   "$(cat "$tmpdir/out")" "withholding all dsh diagnostics"
 bad_log="/tmp/dsh-execution-output-test-redact-fail-1-attempt1"
@@ -585,7 +585,7 @@ assert_eq "run: an unusable scrubber does not fail the turn" 0 "$status"
 assert_contains "run: a scrubber-build failure is announced" \
   "$(cat "$tmpdir/out")" "failed to escape a scrubber pattern"
 assert_not_contains "run: a scrubber-build failure is not reported as per-file" \
-  "$(cat "$tmpdir/out")" "removed it from the uploaded diagnostics"
+  "$(cat "$tmpdir/out")" "removed it from the published diagnostics"
 nopattern_log="/tmp/dsh-execution-output-test-redact-nopattern-1-attempt1"
 if [ -e "$nopattern_log/stderr.log" ] || [ -e "$nopattern_log/dump-config.txt" ] || [ -e "$nopattern_log/final.md" ]; then
   bad "run: a scrubber-build failure must not publish any diagnostics"
@@ -621,6 +621,231 @@ big="$(printf 'x%.0s' $(seq 1 130000))"
 status="$(run_case test-big REVIEW_PROMPT="$big")"
 assert_eq "run: an oversized prompt fails" 1 "$status"
 assert_contains "run: the oversized prompt explains the limit" "$(cat "$tmpdir/out")" "MAX_ARG_STRLEN"
+
+# --- comment collection: parts stitched in order, gaps fail ----------------
+COLLECT="$ROOT/scripts/collect-review-comments.py"
+collect_dir="$tmpdir/collect-ok"
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-b:2/2 -->\nSECOND"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-b:1/2 -->\nFIRST"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-a -->\nONLY"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: out-of-order parts are accepted" 0 "$?"
+assert_eq "collect: parts are stitched in numeric order" "FIRSTSECOND" \
+  "$(cat "$collect_dir/model-b.md")"
+assert_eq "collect: a single-part review keeps its body" "ONLY" \
+  "$(cat "$collect_dir/model-a.md")"
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:model-d -->\nOLD"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+if [ -e "$collect_dir/model-d.md" ]; then
+  bad "collect: an attempt-less marker must be ignored"
+else
+  ok "collect: an attempt-less marker is ignored"
+fi
+
+collect_dir="$tmpdir/collect-gap"
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-c:1/3 -->\nFIRST"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-c:3/3 -->\nTHIRD"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: a missing middle part fails the step" 1 "$?"
+assert_contains "collect: the gap is reported" "$(cat "$tmpdir/out")" \
+  "missing review part(s) for model-c at attempt 1: 2"
+if [ -e "$collect_dir/model-c.md" ]; then
+  bad "collect: a truncated review must not be written"
+else
+  ok "collect: a truncated review is not written"
+fi
+
+# A re-run reposts a leg at a higher attempt; only that attempt may be used.
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-e:2/2 -->\nOLD-TWO"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-e:1/2 -->\nOLD-ONE"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:2:model-e:1/1 -->\nNEW"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: a re-run leg is accepted" 0 "$?"
+assert_eq "collect: the highest attempt wins without mixing parts" "NEW" \
+  "$(cat "$collect_dir/model-e.md")"
+
+# A newer attempt with a gap fails rather than falling back to a stale review.
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-g:1/2 -->\nOLD-ONE"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-g:2/2 -->\nOLD-TWO"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:2:model-g:1/2 -->\nNEW-ONE"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: an incomplete newest attempt fails" 1 "$?"
+assert_contains "collect: the newer attempt gap is reported" "$(cat "$tmpdir/out")" \
+  "missing review part(s) for model-g at attempt 2: 2"
+if [ -e "$collect_dir/model-g.md" ]; then
+  bad "collect: a stale attempt must not be written"
+else
+  ok "collect: a stale attempt is not written"
+fi
+
+# A post interrupted after part 2/3 must fail even though the observed max is 2.
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-f:1/3 -->\nFIRST"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-f:2/3 -->\nSECOND"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: a declared total that was not reached fails" 1 "$?"
+assert_contains "collect: the unposted tail is reported" "$(cat "$tmpdir/out")" \
+  "missing review part(s) for model-f at attempt 1: 3"
+
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-h:1001/1001 -->\nHUGE"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: an out-of-range part marker fails" 1 "$?"
+assert_contains "collect: the invalid marker is reported" "$(cat "$tmpdir/out")" \
+  "invalid review part marker for model-h"
+
+printf '%s\n' 'not json' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: a non-JSON input line fails" 1 "$?"
+assert_contains "collect: the bad line is reported" "$(cat "$tmpdir/out")" \
+  "cannot parse a review-comment line"
+
+printf '%s\n' '{"body":null}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: a non-string body fails" 1 "$?"
+assert_contains "collect: the non-string body is reported" "$(cat "$tmpdir/out")" \
+  "non-string body"
+
+collect_dir="$tmpdir/collect-unplanned"
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-z:1/1 -->\nFAKE"}' \
+  | EXPECTED_MATRIX='[{"slug":"model-a"}]' "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: an unplanned slug is ignored" 0 "$?"
+if [ -e "$collect_dir/model-z.md" ]; then
+  bad "collect: an unplanned slug was written"
+else
+  ok "collect: an unplanned slug is not written"
+fi
+assert_contains "collect: the unplanned slug is reported" "$(cat "$tmpdir/out")" \
+  "unplanned model"
+
+# Round-trip through the real chunker and the real collector. The chunker
+# splits on UTF-8 bytes, so every posted body stays under GitHub's 65536
+# (UTF-8 bytes >= characters) and rejoins byte-for-byte.
+CHUNK="$ROOT/scripts/chunk-review-comment.py"
+roundtrip=$("$PY" - "$CHUNK" "$COLLECT" "$tmpdir" <<'PY'
+import json, pathlib, subprocess, sys
+chunk, collect, tmp = sys.argv[1:4]
+text = ("第一行 ✓ 🚀\n" * 8000) + "tail"
+src = pathlib.Path(tmp, "review-src.md")
+src.write_text(text, encoding="utf-8")
+base = pathlib.Path(tmp, "review-part")
+proc = subprocess.run(
+    [sys.executable, chunk, str(src), "big", "999", "3", str(base)],
+    capture_output=True,
+    text=True,
+)
+if proc.returncode != 0:
+    print(f"chunk exit {proc.returncode}: {proc.stderr.strip()}")
+else:
+    files = [pathlib.Path(p) for p in proc.stdout.split()]
+    sizes = [p.stat().st_size for p in files]
+    mid_line = [
+        p.name
+        for p in files[:-1]
+        if not p.read_text(encoding="utf-8").endswith("\n")
+    ]
+    lines = [
+        json.dumps({"body": p.read_text(encoding="utf-8")}, ensure_ascii=False)
+        for p in files
+    ]
+    out = pathlib.Path(tmp, "collect-roundtrip")
+    run = subprocess.run(
+        [sys.executable, collect, str(out)],
+        input="\n".join(lines) + "\n",
+        text=True,
+        capture_output=True,
+    )
+    got = (out / "big.md").read_text(encoding="utf-8") if run.returncode == 0 else ""
+    if len(files) < 2:
+        print(f"test bug: {len(text)} chars produced one part")
+    elif mid_line:
+        print(f"parts split mid-line: {','.join(mid_line)}")
+    elif max(sizes) >= 65536:
+        print(f"part size {max(sizes)} reaches the 65536 limit")
+    elif run.returncode != 0:
+        print(f"collect exit {run.returncode}: {run.stderr.strip()}")
+    else:
+        print("ok" if got == text else f"mismatch {len(got)} != {len(text)}")
+PY
+)
+assert_eq "chunk+collect: a large UTF-8 review round-trips" "ok" "$roundtrip"
+
+# The summarize job's expected-leg check must fail when a leg posted nothing.
+VERIFY="$ROOT/scripts/verify-review-outputs.py"
+verify_dir="$tmpdir/verify"
+mkdir -p "$verify_dir"
+: > "$verify_dir/m0-a.md"
+EXPECTED_MATRIX='[{"slug":"m0-a"},{"slug":"m1-b"}]' \
+  "$PY" "$VERIFY" "$verify_dir" > "$tmpdir/out" 2>&1
+assert_eq "verify: a missing model leg fails" 1 "$?"
+assert_contains "verify: the missing leg is named" "$(cat "$tmpdir/out")" "m1-b"
+: > "$verify_dir/m1-b.md"
+EXPECTED_MATRIX='[{"slug":"m0-a"},{"slug":"m1-b"}]' \
+  "$PY" "$VERIFY" "$verify_dir" > "$tmpdir/out" 2>&1
+assert_eq "verify: all planned legs pass" 0 "$?"
+
+# The delete step is executable via a fake gh: only a confirmed summary may
+# delete, and the failure branches stay non-fatal.
+DELETE="$ROOT/scripts/delete-leg-comments.sh"
+fakebin="$tmpdir/fakebin"
+mkdir -p "$fakebin"
+cat > "$fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${GH_LOG:?}"
+case "$*" in
+  *"-X DELETE"*) [ "${FAKE_DELETE_FAIL:-0}" = "1" ] && exit 1; exit 0 ;;
+  *"summary:"*) if [ "${FAKE_SUMMARY_FAIL:-0}" = "1" ]; then exit 1; fi
+                [ "${FAKE_SUMMARY:-1}" = "1" ] && printf '9001\n'; exit 0 ;;
+  *"multi:"*) if [ "${FAKE_LIST_FAIL:-0}" = "1" ]; then exit 1; fi
+              printf '9002\n9003\n'; exit 0 ;;
+esac
+exit 0
+SH
+chmod +x "$fakebin/gh"
+run_delete() { # name env...
+  local name="$1"; shift
+  : > "$tmpdir/gh.log"
+  PATH="$fakebin:$PATH" GH_LOG="$tmpdir/gh.log" REPO=o/r PR_NUMBER=5 \
+    RUN_ID=77 RUN_ATTEMPT=2 RUNNER_TEMP="$tmpdir" "$@" bash "$DELETE" > "$tmpdir/out" 2>&1
+  echo "$?" > "$tmpdir/status"
+}
+
+run_delete "summary marker" env FAKE_SUMMARY=1
+assert_eq "delete: a posted summary deletes the legs" 0 "$(cat "$tmpdir/status")"
+assert_eq "delete: exactly the listed IDs are deleted" 2 \
+  "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
+assert_contains "delete: the first leg is deleted" "$(cat "$tmpdir/gh.log")" "comments/9002"
+assert_contains "delete: the second leg is deleted" "$(cat "$tmpdir/gh.log")" "comments/9003"
+
+run_delete "no summary" env FAKE_SUMMARY=0
+assert_eq "delete: a missing summary fails visibly" 1 "$(cat "$tmpdir/status")"
+assert_eq "delete: nothing is deleted without a summary" 0 \
+  "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
+assert_contains "delete: the missing summary is an error" "$(cat "$tmpdir/out")" \
+  "::error::no summary could be confirmed"
+
+run_delete "summary listing fails" env FAKE_SUMMARY_FAIL=1
+assert_eq "delete: a listing failure stays non-fatal" 0 "$(cat "$tmpdir/status")"
+assert_contains "delete: the listing failure is an error" "$(cat "$tmpdir/out")" \
+  "::error::could not verify the summary marker"
+
+run_delete "leg listing fails" env FAKE_SUMMARY=1 FAKE_LIST_FAIL=1
+assert_eq "delete: a leg-listing failure stays non-fatal" 0 "$(cat "$tmpdir/status")"
+assert_contains "delete: the leg-listing failure is a warning" "$(cat "$tmpdir/out")" \
+  "::warning::could not list leg comments"
+
+run_delete "delete fails" env FAKE_SUMMARY=1 FAKE_DELETE_FAIL=1
+assert_eq "delete: a delete failure stays non-fatal" 0 "$(cat "$tmpdir/status")"
+assert_eq "delete: every ID is still attempted" 2 \
+  "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
+assert_contains "delete: failures are counted" "$(cat "$tmpdir/out")" \
+  "failed to delete 2 leg comment(s)"
 
 # ==========================================================================
 echo "== GitHub wiring =="
@@ -822,35 +1047,42 @@ for job, line, name, body in steps(workflow, r"^  [A-Za-z0-9_-]+:$"):
 # --- dsh artifacts are scoped to this run ----------------------------------
 # An unanchored glob can pick up another in-flight run's session transcripts on
 # a shared self-hosted runner.
-DSH_SCOPED_GLOB = "/tmp/dsh-execution-output-*-${{ github.run_id }}-*"
-CLAUDE_SCOPED_GLOB = "/tmp/claude-execution-output-*-${{ github.run_id }}-*.json"
 action_text = "\n".join(read(action))
 workflow_text = "\n".join(read(workflow))
+# org policy: no Actions artifact uploads/downloads. Multi-model review handoff
+# uses hidden-marker PR comments instead (collected by the summarize job).
 for label, text in (("action.yml", action_text), ("workflow", workflow_text)):
-    if DSH_SCOPED_GLOB not in text:
-        fail(f"{label}: the dsh artifact glob is not scoped to ${{ github.run_id }}")
-    else:
-        ok(f"{label}: the dsh artifact glob is scoped to the run")
-    if CLAUDE_SCOPED_GLOB not in text:
-        fail(f"{label}: the claude artifact glob is not scoped to ${{ github.run_id }}")
-    else:
-        ok(f"{label}: the claude artifact glob is scoped to the run")
+    for artifact_action in ("actions/upload-artifact", "actions/download-artifact"):
+        if artifact_action in text:
+            fail(f"{label}: still uses {artifact_action}")
+        else:
+            ok(f"{label}: does not use {artifact_action}")
+if "<!-- gatellm-code-review:multi:" not in workflow_text:
+    fail("workflow: multi-model handoff marker missing")
+else:
+    ok("workflow: multi-model review handoff uses hidden PR-comment markers")
 
 # --- a dsh fork skip must not become a placeholder review ------------------
 workflow_steps = steps(workflow, r"^  [A-Za-z0-9_-]+:$")
-for step_name in ("Package review output", "Upload review artifact"):
+for step_name in ("Package review output", "Post review output as PR comment"):
     body = next((b for _, _, n, b in workflow_steps if n == step_name), None)
     if body is None or "steps.review_dsh.outputs.skipped != 'true'" not in body:
         fail(f"workflow: '{step_name}' is not gated on the dsh skip result")
+    elif "needs.setup.outputs.handoff_blocked != 'true'" not in body:
+        fail(f"workflow: '{step_name}' posts when the fork handoff is blocked")
     else:
-        ok(f"workflow: '{step_name}' is skipped when the dsh engine skips a fork PR")
+        ok(f"workflow: '{step_name}' is skipped for a fork PR")
 
 if "is_fork: ${{ steps.plan.outputs.is_fork }}" not in workflow_text:
     fail("workflow: the setup job does not expose is_fork")
-elif "needs.setup.outputs.is_fork == 'true'" not in workflow_text:
-    fail("workflow: the summarize job is not gated on the fork status")
+elif "needs.setup.outputs.handoff_blocked != 'true'" not in workflow_text:
+    fail("workflow: the summarize job is not gated on the blocked fork handoff")
+elif "!(needs.setup.outputs.mode == 'multi' && needs.setup.outputs.handoff_blocked == 'true'" not in workflow_text:
+    fail("workflow: the review matrix still runs for a blocked fork handoff")
+elif "Explain skipped multi-model review on forks" not in workflow_text:
+    fail("workflow: a blocked fork multi-model skip is silent")
 else:
-    ok("workflow: summarize is skipped for a fork PR under dsh")
+    ok("workflow: blocked fork handoffs skip review and explain the skip")
 
 # The early-return paths must still fill is_fork (issue_comment payloads have no
 # head repo), or a dsh fork PR reaches summarize with zero artifacts.
@@ -862,33 +1094,231 @@ elif "leaving is_fork unset" not in workflow_text:
 else:
     ok("workflow: both early-return paths fill is_fork best-effort")
 
-# --- dsh diagnostics are cleaned up only after the upload ------------------
+# --- dsh diagnostics are cleaned up on every run ---------------------------
 # A reused self-hosted runner must not accumulate one session transcript per run.
 for path in (action, workflow):
     job_re = r"^  [A-Za-z0-9_-]+:$" if path == workflow else None
     entries = steps(path, job_re)
-    for i, (job, line, name, body) in enumerate(entries):
-        if not name.startswith("Upload execution log"):
-            continue
-        next_name = entries[i + 1][2] if i + 1 < len(entries) else ""
-        if not next_name.startswith("Clean up dsh diagnostics"):
-            fail(f"{path}:{line} [{job}] '{name}' is not followed by a dsh cleanup step")
-            continue
-        cleanup_body = entries[i + 1][3]
-        if "always()" not in cleanup_body:
+    cleanups = [
+        (job, line, name, body)
+        for job, line, name, body in entries
+        if name.startswith("Clean up dsh diagnostics")
+    ]
+    if not cleanups:
+        fail(f"{path}: no dsh diagnostics cleanup step")
+    for job, line, name, body in cleanups:
+        if "always()" not in body:
             fail(f"{path}:{line} [{job}] the cleanup step is not gated on always()")
-        elif "dsh-execution-output-" not in cleanup_body or "attempt*" not in cleanup_body:
+        elif "dsh-execution-output-" not in body or "attempt*" not in body:
             fail(f"{path}:{line} [{job}] the cleanup step does not remove this run's dsh diagnostics")
         else:
-            ok(f"{path}:{line} [{job}] dsh diagnostics are cleaned up after '{name}'")
+            ok(f"{path}:{line} [{job}] dsh diagnostics are cleaned up on every run")
 
-# The composite action must upload dsh diagnostics on success too, not only on
-# failure, or a review that completes but comes out wrong ships nothing.
-comp_upload = [b for _, _, n, b in steps(action) if n == "Upload execution log"]
-if not comp_upload or "steps.engine.outputs.engine == 'dsh'" not in comp_upload[0]:
-    fail("action.yml: 'Upload execution log' does not upload dsh diagnostics on success")
+# --- comment handoff: author-scoped, slug-validated, success-gated ----------
+author_filter = 'select(.user.login == \\"github-actions[bot]\\"'
+delete_script = open(os.path.join(os.path.dirname(action), "scripts/delete-leg-comments.sh"), encoding="utf-8").read()
+collect_body = next((b for _, _, n, b in workflow_steps if n == "Collect review comments"), "")
+if author_filter not in collect_body:
+    fail("workflow: collection does not filter by bot author")
+elif delete_script.count(author_filter) < 2:
+    fail("delete: the summary check and ID sweep are not both bot-scoped")
 else:
-    ok("action.yml: dsh diagnostics upload on success as well as failure")
+    ok("workflow: collect and both delete queries filter by bot author")
+
+chunker_text = open(
+    os.path.join(os.path.dirname(action), "scripts/chunk-review-comment.py"),
+    encoding="utf-8",
+).read()
+if "multi:{run_id}:{attempt}:{slug}:{i}/{total}" not in chunker_text:
+    fail("chunker: posted markers do not carry the attempt and part total")
+elif "LIMIT = 60000" not in chunker_text or 'len(ch.encode("utf-8"))' not in chunker_text:
+    fail("chunker: parts are not bounded by UTF-8 bytes")
+elif "chunk-review-comment.py" not in workflow_text:
+    fail("workflow: the post step does not call the tested chunker")
+elif "multi:${RUN_ID}:" not in workflow_text:
+    fail("workflow: collection/deletion are not scoped to the run id")
+elif "multi:${RUN_ID}:${RUN_ATTEMPT}:" in workflow_text:
+    fail("workflow: collection/deletion filter by attempt, breaking partial re-runs")
+else:
+    ok("workflow: markers carry the attempt; collect/delete scope the run only")
+
+collector_text = open(os.path.join(os.path.dirname(action), "scripts/collect-review-comments.py"), encoding="utf-8").read()
+if "[A-Za-z0-9][A-Za-z0-9._-]*" not in collector_text:
+    fail("collector: collected slug is not validated against a strict pattern")
+else:
+    ok("collector: collected slug is validated before writing a file")
+
+delete_step = next((b for _, _, n, b in steps(workflow, r"^  [A-Za-z0-9_-]+:$") if n == "Delete per-leg review comments"), "")
+if "always()" in delete_step:
+    fail("workflow: leg comments are deleted on failure, losing the only review copy")
+elif "steps.summarize_1.outcome == 'success'" not in delete_step or "steps.summary_dsh.outcome == 'success'" not in delete_step:
+    fail("workflow: leg-comment deletion is not gated on a successful summary")
+elif "delete-leg-comments.sh" not in delete_step:
+    fail("workflow: the delete step does not run the tested script")
+elif 'summary:${RUN_ID}:${RUN_ATTEMPT}' not in delete_script:
+    fail("delete: the summary marker is not scoped to the run attempt")
+elif "gatellm-code-review:summary:" not in delete_script or "summary_count" not in delete_script:
+    fail("delete: a summary marker is not verified before deleting")
+elif "sub(" not in delete_script:
+    fail("delete: the summary marker is not matched tolerantly of leading whitespace")
+elif "multi:${RUN_ID}:" not in delete_script:
+    fail("delete: the sweep is not limited to this run")
+elif ' -le "$RUN_ID"' in delete_script:
+    fail("delete: the sweep also touches older runs")
+elif '> "$ids_file"' not in delete_script or 'done < "$ids_file"' not in delete_script:
+    fail("delete: comment IDs are not resolved before deleting (pagination can skip IDs)")
+elif "delete_failed" not in delete_script:
+    fail("delete: failed comment deletions are silent")
+elif "command -v gh" not in delete_script:
+    fail("delete: deletion does not fail clearly when gh is missing")
+elif "fromdateiso8601" in delete_script:
+    fail("delete: a wall-clock sweep can delete a concurrent run's leg comments")
+elif "summary-posted" in workflow_text:
+    fail("workflow: deletion is gated on a signal instead of an observed summary")
+elif workflow_text.count("Check workflow-repo checkout context") < 2:
+    fail("workflow: a missing job.workflow_* context reports an opaque checkout error")
+elif "if: matrix.engine == 'dsh' || needs.setup.outputs.mode == 'multi'" not in next(
+    (b for j, _, n, b in workflow_steps if j == "review:" and n == "Check workflow-repo checkout context"),
+    "",
+):
+    fail("workflow: the review-job context check runs for single-model claude-code")
+elif "handoff_blocked: ${{ steps.plan.outputs.handoff_blocked }}" not in workflow_text:
+    fail("workflow: the setup job does not expose handoff_blocked")
+elif not all(
+    any("emitHandoffBlocked(" in later for later in workflow_text.splitlines()[i + 1:i + 3])
+    for i, line in enumerate(workflow_text.splitlines())
+    if "core.setOutput('is_fork'" in line
+):
+    fail("workflow: an is_fork assignment does not emit handoff_blocked")
+else:
+    ok("workflow: deletion is gated, attempt-scoped and delegated to the tested script")
+
+if "steps.review_1.outputs.execution_file" not in workflow_text or \
+   "steps.summarize_1.outputs.execution_file" not in workflow_text or \
+   "steps.review_1.outputs.execution_file" not in action_text:
+    fail("workflow/action: Claude execution logs are not echoed to the job log")
+elif workflow_text.count("ANTHROPIC_SECRET") < 2 or "ANTHROPIC_SECRET" not in action_text:
+    fail("workflow/action: echoed Claude logs are not redacted")
+elif workflow_text.count('text="$(tail -n 200 "$EXEC_FILE" 2>/dev/null || true)"') < 2 or 'text="$(tail -n 200 "$EXEC_FILE" 2>/dev/null || true)"' not in action_text:
+    fail("workflow/action: the echoed log tail is not bounded or is fatal on read errors")
+elif workflow_text.count("| sed 's/^/  /'") < 2 or "| sed 's/^/  /'" not in action_text:
+    fail("workflow/action: echoed Claude logs are not indented against workflow commands")
+else:
+    ok("workflow/action: execution log tails are redacted and indented")
+
+run_sh_text = open(os.path.join(os.path.dirname(action), "scripts/engines/dsh/run.sh"), encoding="utf-8").read()
+if 'sed \'s/^/  /\' "$LOG_DIR/dump-config.txt"' not in run_sh_text or \
+   'sed \'s/^/  /\' "$LOG_DIR/stderr.log"' not in run_sh_text:
+    fail("dsh run.sh: echoed diagnostics are not indented against workflow commands")
+else:
+    ok("dsh run.sh: echoed diagnostics are indented")
+
+if "command -v gh >/dev/null 2>&1" not in workflow_text.split("Require python3 for the multi-model handoff")[1][:800]:
+    fail("workflow: the multi-model gate does not require gh")
+else:
+    ok("workflow: the multi-model gate requires gh")
+python3_gate = workflow_text.split("Require python3 for the multi-model handoff")[1][:400]
+if "steps.plan.outputs.too_large != 'true'" not in python3_gate:
+    fail("workflow: python3 gate runs even when the PR is skipped as too large")
+elif "steps.plan.outputs.handoff_blocked == 'true'" not in python3_gate:
+    fail("workflow: python3 gate runs for a blocked fork handoff")
+else:
+    ok("workflow: python3 gate skips oversized PRs and blocked fork handoffs")
+
+if '<!-- gatellm-code-review:summary:${{ github.run_id }}:${{ github.run_attempt }} -->' not in workflow_text:
+    fail("workflow: summarize prompt does not ask for the summary marker")
+elif 'GITHUB_RUN_ATTEMPT' not in open(os.path.join(os.path.dirname(action), "scripts/prompt/compose.sh"), encoding="utf-8").read():
+    fail("scripts/prompt/compose.sh: dsh summarize prompt lacks the summary marker")
+else:
+    ok("workflow/prompt: both summarize engines emit the summary marker")
+
+if "currentLegMarker" not in workflow_text:
+    fail("workflow: minimize step does not exclude current-run leg comments")
+elif workflow_text.count("github.paginate(") < 2:
+    fail("workflow: minimize steps list only the first page of comments")
+else:
+    ok("workflow: minimize leaves current-run legs visible and paginates all comments")
+
+repo_dir = os.path.dirname(action)
+bad_queries = []
+for name in (
+    action,
+    os.path.join(repo_dir, "scripts/prompt/compose.sh"),
+    workflow,
+):
+    for line_no, line in enumerate(read(name), 1):
+        if "--slurp" in line and "--jq" in line:
+            bad_queries.append(f"{name}:{line_no}")
+if bad_queries:
+    fail("prompt context queries combine --slurp with --jq (gh rejects it): " + ", ".join(bad_queries))
+elif "sort=created&direction=desc" not in workflow_text or "sort=created&direction=desc" not in action_text:
+    fail("last-review query does not read the newest comments first")
+elif 'contains("<!-- gatellm-code-review:multi:")' not in action_text:
+    fail("action.yml last-review query can select a multi-model leg comment")
+else:
+    ok("prompt queries are valid and the action excludes leg comments")
+
+compose_text = open(os.path.join(os.path.dirname(action), "scripts/prompt/compose.sh"), encoding="utf-8").read()
+if 'contains("<!-- gatellm-code-review:multi:") | not' not in workflow_text:
+    fail("workflow: last-review query can pick up sibling multi-model leg comments")
+elif 'contains("<!-- gatellm-code-review:multi:") | not' not in compose_text:
+    fail("scripts/prompt/compose.sh: last-review query can pick up sibling leg comments")
+else:
+    ok("workflow/prompt: last-review query excludes multi-model leg comments")
+
+if "review-comment-$SLUG.parts" not in workflow_text or "chunk-review-comment.py" not in workflow_text:
+    fail("workflow: long reviews are not chunked across marker comments")
+elif 'startswith(\\"<!-- gatellm-code-review:multi:' not in workflow_text:
+    fail("workflow: leg markers are not matched on the first line")
+else:
+    ok("workflow: long reviews are chunked and markers are first-line matched")
+
+if 'startswith(\\"${summary_marker}' not in delete_script:
+    fail("workflow: summary marker is not matched on the first line")
+else:
+    ok("workflow: summary marker is matched on the first line")
+
+post_step = next((b for _, _, n, b in steps(workflow, r"^  [A-Za-z0-9_-]+:$") if n == "Post review output as PR comment"), "")
+collect_step = next((b for _, _, n, b in steps(workflow, r"^  [A-Za-z0-9_-]+:$") if n == "Collect review comments"), "")
+for label, body in (("posting", post_step), ("collection", collect_step)):
+    if "command -v python3" not in body:
+        fail(f"workflow: the {label} step does not check for python3")
+    elif "command -v gh" not in body:
+        fail(f"workflow: the {label} step does not check for gh")
+    else:
+        ok(f"workflow: the {label} step fails clearly when python3/gh is missing")
+if "for attempt in 1 2 3" not in post_step or "sleep $((attempt * 5))" not in post_step:
+    fail("workflow: part posting is not retried on transient API failures")
+else:
+    ok("workflow: each review part is retried before the leg fails")
+if "./.gatellm-code-review/scripts/collect-review-comments.py ./claude-reviews" not in collect_step:
+    fail("workflow: collection does not use the workflow repository's collector")
+elif "command -v gh" not in collect_step:
+    fail("workflow: collection does not fail clearly when gh is missing")
+elif "rm -rf ./claude-reviews" not in collect_step:
+    fail("workflow: collection reuses tracked files from the caller checkout")
+else:
+    ok("workflow: collection uses the tested collector and requires gh")
+
+verify_step = next((b for _, _, n, b in steps(workflow, r"^  [A-Za-z0-9_-]+:$") if n == "Verify review outputs"), "")
+if "needs.setup.outputs.matrix" not in verify_step or "verify-review-outputs.py" not in verify_step:
+    fail("workflow: verify does not fail when an expected model leg is missing")
+else:
+    ok("workflow: verify fails when an expected model leg posted nothing")
+
+if 'sed \'s/^/  /\' "$REDACTED"' not in post_step:
+    fail("workflow: raw model output is echoed into the log as workflow-command input")
+elif 'ANTHROPIC_SECRET' not in post_step or 'review-redacted-$SLUG.md' not in post_step:
+    fail("workflow: the posted review body is not redacted before echo/posting")
+else:
+    ok("workflow: review output is redacted, then indented for echo/posting")
+
+if "Relocate execution log" in workflow_text or "Relocate execution log" in action_text:
+    fail("workflow/action: dead execution-log relocation step still present")
+elif "Upload execution log" in action_text or "Upload review artifact" in action_text:
+    fail("action.yml: still uploads execution logs or reviews as artifacts")
+else:
+    ok("action.yml/workflow: no artifact upload or dead relocation steps")
 
 # The shipped issue_comment examples must carry the author_association guard.
 repo_root = os.path.dirname(action)

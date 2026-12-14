@@ -1,5 +1,7 @@
 # Claude Auto Review
 
+> This translation may lag the English README. Artifact uploads were removed: multi-model results are handed off as hidden-marker PR comments, and diagnostics stay under `/tmp` on the runner with an `if: always()` cleanup step.
+
 **Languages:** [English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Русский](README.ru.md) | [Português](README.pt.md)
 
 > 英語版が権威あるソースです。他の言語はコミュニティ翻訳であり、英語版から遅れる場合があります。
@@ -168,7 +170,7 @@ git push origin v1 --force
 
 setup ジョブはパースされた `models` の数に基づいてモードを決定します:
 
-- `models` が ≥2 にパースされる → `mode=multi`: マトリクス並列レビュー。結果は `./claude-review-output.md` に書き込まれ、アーティファクトとしてパッケージ化されます。`summarize` ジョブがすべてのアーティファクトをダウンロードし、マージ・重複排除・信頼度付与を行い、1つのサマリーコメントを投稿します。
+- `models` が ≥2 にパースされる → `mode=multi`: マトリクス並列レビュー。各モデルのレッグは結果を隠しマーカー付きの PR コメントで受け渡します。`summarize` ジョブは同一 run のコメントを収集し(長いレビューは分割投稿して再結合)、マージ・重複排除・信頼度付与を行ってサマリーコメントを投稿した後、レッグのコメントを削除します。
 - `models` が ≤1 にパースされる → `mode=single`: シングルモデルレビュー。PR コメントを直接投稿します。
 
 > コンポジットアクションは常にシングルモデルモードで、`mode=single` と同等です。
@@ -201,12 +203,10 @@ setup ジョブはパースされた `models` の数に基づいてモードを�
 
 詳細は `action.yml` / ワークフローファイルの `prompt` デフォルトを参照してください。
 
-### アーティファクト
+### アーティファクトなし
 
-各実行はデバッグ用のアーティファクトをアップロードします (ワークフロー実行のサマリーページからダウンロードできます):
+組織ポリシーにより、この action は Actions アーティファクトをアップロードしません。マルチモデルの結果は隠しマーカー付きの PR コメントで受け渡され、診断情報は runner の `/tmp` に留まり、`if: always()` のクリーンアップステップで削除されます。詳細は `README.md` を参照してください。
 
-- `claude-exec-log*` (コンポジットアクションおよび再利用可能なワークフロー): Claude の実行ログ。3日間保持されます。
-- `claude-review-*` (マルチモデルのみ): 各モデルの生のレビュー Markdown。7日間保持されます。summarize ジョブがこれを消費してマージされたコメントを構築します。
 
 ## ローカル検証
 

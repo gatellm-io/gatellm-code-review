@@ -4,8 +4,10 @@
 # Engine-neutral on purpose: it owns the parts that are not provider specific
 # (context loading, language requirement, the caller's review prompt, and the
 # per-mode delivery instruction). Today only the dsh engine calls it; the
-# Claude Code path keeps its prompt inline in the YAML so GHES users never need
-# this repository's source checked out.
+# Single-model Claude Code keeps its prompt inline in the YAML, so GHES users
+# never need this repository's source checked out. Multi-model review does need
+# it: the summarize job checks the workflow repository out for the comment
+# collector (see README "Runner requirements").
 #
 # Environment (all values arrive through `env:`, never through shell
 # interpolation, so a prompt or a PR title cannot inject commands):
@@ -36,9 +38,10 @@ REVIEW_PROMPT="${REVIEW_PROMPT:-}"
 [ -n "$REVIEW_LANGUAGE" ] || REVIEW_LANGUAGE="English"
 
 # Lets a later run identify (and collapse) comments this engine posted.
-HIDDEN_MARKER='<!-- gatellm-code-review:dsh -->'
+REVIEW_MARKER='<!-- gatellm-code-review:dsh -->'
+SUMMARY_MARKER="<!-- gatellm-code-review:summary:${GITHUB_RUN_ID:-unknown}:${GITHUB_RUN_ATTEMPT:-1} -->"
 
-JQ_LAST_REVIEW='[.[] | select(.user.login == "github-actions[bot]")] | last | .body'
+JQ_LAST_REVIEW='([.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- gatellm-code-review:multi:") | not))] | first | .body) // empty'
 JQ_USER_COMMENTS='[.[] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security")] | .[] | "--- User: \(.user.login) ---\n\(.body)"'
 
 print_header() {
@@ -52,11 +55,11 @@ Before starting your review, run these commands with the shell to load context:
 
 1. Load your last review comment (to avoid repeating findings and build on previous feedback):
 EOF
-  printf "gh api repos/%s/issues/%s/comments --jq '%s'\n\n" "$REPO" "$PR_NUMBER" "$JQ_LAST_REVIEW"
+  printf "gh api \"repos/%s/issues/%s/comments?per_page=100&sort=created&direction=desc\" --jq '%s'\n\n" "$REPO" "$PR_NUMBER" "$JQ_LAST_REVIEW"
   cat <<'EOF'
 2. Load all user comments on this PR (to ensure you don't miss user feedback):
 EOF
-  printf "gh api repos/%s/issues/%s/comments --jq '%s'\n\n" "$REPO" "$PR_NUMBER" "$JQ_USER_COMMENTS"
+  printf "gh api --paginate repos/%s/issues/%s/comments?per_page=100 --jq '%s'\n\n" "$REPO" "$PR_NUMBER" "$JQ_USER_COMMENTS"
 }
 
 print_user_request() {
@@ -86,7 +89,7 @@ EOF
 Use the shell to run `gh pr comment` and leave your review as a comment on the PR.
 
 EOF
-  printf 'Start the comment body with this exact line so later runs can identify and collapse it:\n%s\n\n' "$HIDDEN_MARKER"
+  printf 'Start the comment body with this exact line so later runs can identify and collapse it:\n%s\n\n' "$REVIEW_MARKER"
 }
 
 print_summary_guidelines() {
@@ -97,7 +100,7 @@ Final output requirements:
 - Post **exactly one** PR comment (run `gh pr comment` with the shell); do not post multiple.
 - Start the comment body with this exact line so later runs can identify and collapse it:
 EOF
-  printf '%s\n' "$HIDDEN_MARKER"
+  printf '%s\n' "$SUMMARY_MARKER"
   cat <<'EOF'
 - The first line after that marker states this is a joint review summary from N models (list model names).
 - Comment structure:
@@ -111,7 +114,7 @@ EOF
     <summary>Original Review: <model-name></summary>
     (Original content. Note: there must be a blank line between the <details> tag and the content for markdown to render correctly.)
     </details>
-- GitHub comment limit is 65536 characters: if the total original reviews are too large, proportionally truncate the collapsed-block content and note "Truncated; full content in workflow artifacts"; the summary body and TODO list must not be truncated.
+- GitHub comment limit is 65536 characters: if the total original reviews are too large, proportionally truncate the collapsed-block content and note "Truncated to fit the comment limit; the full per-model reviews are in the review run's job logs"; the summary body and TODO list must not be truncated.
 - Do not perform any other PR operations beyond this one comment.
 EOF
 }

@@ -155,6 +155,7 @@ jobs:
       summary_model: ${{ steps.plan.outputs.summary_model }}
       engine: ${{ steps.plan.outputs.engine }}
       is_fork: ${{ steps.plan.outputs.is_fork }}
+      handoff_blocked: ${{ steps.plan.outputs.handoff_blocked }}
     steps:
       - name: Resolve model matrix & check PR size
         id: plan
@@ -209,18 +210,27 @@ jobs:
             // run.sh refuses to run the dsh engine on a fork PR, and the
             // summarize job needs the same fact so a multi-model run made
             // entirely of skipped legs ends in a clean skip instead of running
-            // with zero artifacts. A `pull_request` payload carries the head
+            // with zero collected review comments. A `pull_request` payload carries the head
             // repo; an `issue_comment` payload does not, so that case is filled
             // from the API below — best effort on the early-return paths, so
             // they gain no hard dependency, and required on the size-check path
             // that fetches the PR anyway.
             const baseFullName = `${context.repo.owner}/${context.repo.repo}`;
             const forkOf = (head) => String(!head?.repo || head.repo.full_name !== baseFullName);
+            // One predicate drives the setup gate, review matrix, posting and
+            // summarize: a fork handoff is blocked on pull_request runs
+            // (read-only token) and for the dsh engine on any fork.
+            core.setOutput('handoff_blocked', 'false');
+            const emitHandoffBlocked = (isFork) => {
+              const blocked = isFork && (engine === 'dsh' || context.eventName === 'pull_request');
+              core.setOutput('handoff_blocked', String(blocked));
+            };
             const payloadPr = context.payload.pull_request;
             if (payloadPr) {
               // A null head repo means the fork was deleted: treat it as a fork.
               const isFork = forkOf(payloadPr.head);
               core.setOutput('is_fork', String(isFork));
+              emitHandoffBlocked(isFork);
               core.info(`PR head repo: ${payloadPr.head?.repo?.full_name ?? '(deleted)'}; is_fork=${isFork}`);
             }
 
@@ -241,6 +251,7 @@ jobs:
                 const pr = await fetchPr();
                 const isFork = forkOf(pr.head);
                 core.setOutput('is_fork', String(isFork));
+                emitHandoffBlocked(isFork);
                 core.info(`PR head repo: ${pr.head?.repo?.full_name ?? '(deleted)'}; is_fork=${isFork}`);
               } catch (error) {
                 core.info(`Could not resolve the PR's head repository (${error.message}); leaving is_fork unset.`);
@@ -251,7 +262,7 @@ jobs:
             // The size check's PR fetch stays behind these early returns: neither
             // a manual rerun nor `max_lines: -1` gains a hard dependency on it.
             // The fork lookup is still filled best-effort so a dsh fork PR does
-            // not reach summarize with zero artifacts (issue_comment has no
+            // not reach summarize with zero collected review comments (issue_comment has no
             // head repo in its payload).
             const runAttempt = parseInt('${{ github.run_attempt }}');
             if (runAttempt > 1) {
@@ -271,6 +282,7 @@ jobs:
             // Authoritative for issue_comment too, where the payload has no head repo.
             const isFork = forkOf(pr.head);
             core.setOutput('is_fork', String(isFork));
+            emitHandoffBlocked(isFork);
             core.info(`PR head repo: ${pr.head?.repo?.full_name ?? '(deleted)'}; is_fork=${isFork}`);
             const totalLines = pr.additions + pr.deletions;
             core.info(`PR total changed lines: ${totalLines} (additions: ${pr.additions}, deletions: ${pr.deletions})`);
@@ -281,9 +293,31 @@ jobs:
               core.setOutput('too_large', 'false');
             }
 
+      - name: Require python3 for the multi-model handoff
+        # The comment handoff uses python3 for collection and truncation; fail
+        # before fanning out instead of in every review leg.
+        if: steps.plan.outputs.mode == 'multi' && steps.plan.outputs.too_large != 'true' && !(steps.plan.outputs.handoff_blocked == 'true')
+        shell: bash
+        run: |
+          command -v python3 >/dev/null 2>&1 \
+            || { echo "::error::python3 is required for the multi-model PR-comment handoff"; exit 1; }
+          command -v gh >/dev/null 2>&1 \
+            || { echo "::error::the GitHub CLI (gh) is required for the multi-model PR-comment handoff"; exit 1; }
+
+      - name: Explain skipped multi-model review on forks
+        # Fork handoffs are blocked (read-only pull_request token, or dsh
+        # refusing forks); say so instead of silently producing no review.
+        if: steps.plan.outputs.mode == 'multi' && steps.plan.outputs.handoff_blocked == 'true'
+        shell: bash
+        run: |
+          echo "::notice::Multi-model review is skipped for this fork PR: the leg handoff needs a write token, or the dsh engine refuses forks. Select the single-model claude-code path if a review is required."
+
   review:
     needs: setup
-    if: needs.setup.outputs.too_large != 'true'
+    # Multi-model legs whose handoff is blocked (fork pull_request, or any dsh
+    # fork run) would spend model tokens on output nobody can post: skip them.
+    # Single-model claude-code fork reviews still run read-only.
+    if: ${{ needs.setup.outputs.too_large != 'true' && !(needs.setup.outputs.mode == 'multi' && needs.setup.outputs.handoff_blocked == 'true') }}
     runs-on: ${{ inputs.runs_on }}
     strategy:
       fail-fast: false
@@ -415,11 +449,17 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const prNumber = context.payload.pull_request?.number ?? context.payload.issue?.number;
-            const { data: comments } = await github.rest.issues.listComments({
-              owner,
-              repo,
-              issue_number: prNumber,
-            });
+            // Paginate: the comment handoff adds several comments per run, so a
+            // busy PR quickly exceeds the unpaginated 30-comment default.
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              {
+                owner,
+                repo,
+                issue_number: prNumber,
+                per_page: 100,
+              },
+            );
             const claudeComments = comments.filter(
               (c) =>
                 c.user.login.toLowerCase().includes('claude') ||
@@ -546,20 +586,36 @@ jobs:
           echo "claude_path=${CLAUDE_PATH}" >> $GITHUB_OUTPUT
           echo "Resolved Claude CLI path: ${CLAUDE_PATH:-<empty>}"
 
-      # The dsh engine needs this repository's scripts. The reusable workflow
-      # does not get them from the caller's checkout, so fetch its own source
-      # at the commit that defines this job. Only `scripts/` is needed.
+      # The dsh engine and the multi-model comment chunker need this
+      # repository's scripts. The reusable workflow does not get them from the
+      # caller's checkout, so fetch its own source at the commit that defines
+      # this job. Only `scripts/` is needed.
       #
       # `job.workflow_repository` / `job.workflow_sha` are documented `job`
       # context members (verified against the GitHub Actions contexts reference
       # on 2026-11-11; `job.workflow_ref` and `job.workflow_file_path` are the
-      # other two). They are unavailable on GHES, so the dsh engine cannot run
-      # there. The checkout uses the caller's default `github.token`, which can
-      # read this public repository; a private copy cannot be fetched, so the
-      # dsh engine requires a public copy. A failure here fails the job — there
-      # is no silent fallback.
+      # other two). They are unavailable on GHES, so the dsh engine and
+      # multi-model review cannot run there. The checkout uses the caller's
+      # default `github.token`, which can read this public repository; a
+      # private copy cannot be fetched. A failure here fails the job — there is
+      # no silent fallback.
+      - name: Check workflow-repo checkout context
+        # GHES does not expose job.workflow_repository / job.workflow_sha, and a
+        # private copy cannot be fetched: fail with the reason instead of an
+        # opaque checkout error. Only runs when the scripts checkout runs.
+        if: matrix.engine == 'dsh' || needs.setup.outputs.mode == 'multi'
+        shell: bash
+        env:
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [ -z "$WF_REPO" ] || [ -z "$WF_SHA" ]; then
+            echo "::error::job.workflow_repository/job.workflow_sha are unavailable. Multi-model review needs this repository's scripts; GitHub Enterprise Server does not expose these context members, and a private copy cannot be fetched. Use single-model claude-code."
+            exit 1
+          fi
+
       - name: Checkout gatellm-code-review scripts
-        if: matrix.engine == 'dsh'
+        if: matrix.engine == 'dsh' || needs.setup.outputs.mode == 'multi'
         uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
@@ -636,10 +692,10 @@ jobs:
             Before starting your review, run these commands to load context:
 
             1. Load your last review comment (to avoid repeating findings and build on previous feedback):
-            gh api repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments --jq '[.[] | select(.user.login == "github-actions[bot]")] | last | .body'
+            gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100&sort=created&direction=desc" --jq '([.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- gatellm-code-review:multi:") | not))] | first | .body) // empty'
 
             2. Load all user comments on this PR (to ensure you don't miss user feedback):
-            gh api repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments --jq '[.[] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security")] | .[] | "--- User: \(.user.login) ---\n\(.body)"'
+            gh api --paginate repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100 --jq '.[] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security") | "--- User: \(.user.login) ---\n\(.body)"'
 
             ${{ inputs.user_request != '' && format('User request: {0}\n', inputs.user_request) || '' }}
 
@@ -655,52 +711,41 @@ jobs:
             --allowedTools "${{ needs.setup.outputs.mode == 'multi' && 'Write,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh api:*),Bash(gh pr checks:*),Bash(gh repo view:*)' || 'mcp__github_inline_comment__create_inline_comment,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh api:*),Bash(gh pr checks:*),Bash(gh repo view:*)' }}"
             ${{ matrix.model != '' && format('--model {0}', matrix.model) || '' }}
 
-      - name: Relocate execution log
-        id: relocate_review_log
-        if: always()
-        shell: bash
-        run: |
-          src="${{ steps.review_1.outputs.execution_file }}"
-          if [ -z "$src" ] || [ ! -f "$src" ]; then
-            echo "No execution file found (steps.review_1.outputs.execution_file empty or missing); skipping"
-            echo "dst=" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-          proj_dir=$(ls -td ~/.claude/projects/*/ 2>/dev/null | head -1 || true)
-          sid="unknown"
-          if [ -n "$proj_dir" ]; then
-            latest=$(ls -t "$proj_dir"/*.jsonl 2>/dev/null | head -1 || true)
-            [ -n "$latest" ] && sid=$(basename "$latest" .jsonl)
-          fi
-          dst="/tmp/claude-execution-output-${sid}-${{ github.run_id }}-attempt${{ github.run_attempt }}.json"
-          cp "$src" "$dst"
-          echo "Copied execution log to $dst"
-          echo "dst=$dst" >> $GITHUB_OUTPUT
-
-      - name: Upload execution log
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: claude-exec-log-${{ matrix.slug }}
-          path: |
-            /tmp/claude-execution-output-*-${{ github.run_id }}-*.json
-            /tmp/dsh-execution-output-*-${{ github.run_id }}-*
-          retention-days: 3
-          overwrite: true
-          if-no-files-found: ignore
-
       - name: Clean up dsh diagnostics
-        # After the upload: a reused self-hosted runner must not accumulate one
+        # On a reused self-hosted runner the session transcript must not accumulate one
         # session transcript per run under /tmp. Scoped to this leg's slug so a
         # parallel matrix leg's directory is never removed.
         if: always()
         shell: bash
         run: rm -rf /tmp/dsh-execution-output-${{ matrix.slug }}-${{ github.run_id }}-attempt*
 
+      - name: Echo Claude execution log tail
+        # No artifacts: echo a bounded tail of the engine transcript so a
+        # failed or incorrect review stays diagnosable from the job log.
+        if: always() && matrix.engine == 'claude-code'
+        shell: bash
+        env:
+          EXEC_FILE: ${{ steps.review_1.outputs.execution_file }}
+          ANTHROPIC_SECRET: ${{ env.ANTHROPIC_API_KEY }}
+          GITHUB_SECRET: ${{ github.token }}
+        run: |
+          if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
+            echo "::group::Claude execution log (last 200 lines; literal secrets redacted)"
+            # Only the literal API key and token are replaced; encoded or
+            # transformed forms are not detected (unlike the dsh scrubber).
+            text="$(tail -n 200 "$EXEC_FILE" 2>/dev/null || true)"
+            for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
+              [ -n "$value" ] || continue
+              text="${text//"$value"/***}"
+            done
+            printf '%s\n' "$text" | sed 's/^/  /' || true
+            echo "::endgroup::"
+          fi
+
       - name: Package review output
         # A leg the dsh engine skipped (fork PR) has no review by design: skip
         # packaging too, so no "no output" placeholder becomes a fake result.
-        if: ${{ !cancelled() && needs.setup.outputs.mode == 'multi' && steps.review_dsh.outputs.skipped != 'true' }}
+        if: ${{ !cancelled() && needs.setup.outputs.mode == 'multi' && needs.setup.outputs.handoff_blocked != 'true' && steps.review_dsh.outputs.skipped != 'true' }}
         shell: bash
         run: |
           mkdir -p review-output
@@ -717,21 +762,81 @@ jobs:
           } > "$OUT"
           echo "Packaged review output to $OUT"
 
-      - name: Upload review artifact
-        if: ${{ !cancelled() && needs.setup.outputs.mode == 'multi' && steps.review_dsh.outputs.skipped != 'true' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: claude-review-${{ matrix.slug }}
-          path: review-output/
-          retention-days: 7
-          overwrite: true
+      - name: Post review output as PR comment
+        # Org policy: no Actions artifacts. Multi-model handoff uses
+        # marker-tagged PR comments; the summarize job collects this run's
+        # markers, merges them, and deletes the leg comments.
+        if: ${{ !cancelled() && needs.setup.outputs.mode == 'multi' && needs.setup.outputs.handoff_blocked != 'true' && steps.review_dsh.outputs.skipped != 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          SLUG: ${{ matrix.slug }}
+          ANTHROPIC_SECRET: ${{ env.ANTHROPIC_API_KEY }}
+          GITHUB_SECRET: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          command -v python3 >/dev/null || {
+            echo "::error::python3 is required for the multi-model handoff (chunked PR comments)"
+            exit 1
+          }
+          command -v gh >/dev/null || {
+            echo "::error::the GitHub CLI (gh) is required for the multi-model handoff (comment posting)"
+            exit 1
+          }
+          # The review is model output influenced by PR content. Redact the
+          # literal credentials before the body reaches the job log or a
+          # publicly visible PR comment, then echo/post only the redacted file.
+          REDACTED="$RUNNER_TEMP/review-redacted-$SLUG.md"
+          text="$(cat "review-output/$SLUG.md")"
+          for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
+            [ -n "$value" ] || continue
+            text="${text//"$value"/***}"
+          done
+          printf '%s\n' "$text" > "$REDACTED"
+          echo "::group::Full review output ($SLUG)"
+          # Indent it so a line starting with `::` cannot be parsed as a
+          # workflow command.
+          sed 's/^/  /' "$REDACTED"
+          echo "::endgroup::"
+          # GitHub caps comments at 65536 characters. Post the full review in
+          # marker-tagged parts (collection stitches them back) so the
+          # summarizer never sees a truncated review. The script splits on
+          # UTF-8 byte boundaries and records the part total in each marker.
+          python3 -X utf8 ./.gatellm-code-review/scripts/chunk-review-comment.py \
+            "$REDACTED" "$SLUG" "$RUN_ID" "$RUN_ATTEMPT" "$RUNNER_TEMP/review-comment-$SLUG" \
+            > "$RUNNER_TEMP/review-comment-$SLUG.parts"
+          while IFS= read -r body_file; do
+            [ -n "$body_file" ] || continue
+            # Retry transient API/network failures; a dropped part would leave
+            # the collector with a gap, so make the post itself resilient.
+            posted=false
+            for attempt in 1 2 3; do
+              if gh pr comment "$PR_NUMBER" --body-file "$body_file"; then
+                posted=true
+                break
+              fi
+              # A retry after an ambiguous failure can post the same part
+              # twice; collection keys parts by number, so the duplicate is
+              # harmless and the newest copy wins.
+              echo "::warning::comment post failed (attempt $attempt/3); retrying"
+              sleep $((attempt * 5))
+            done
+            if [ "$posted" != "true" ]; then
+              echo "::error::failed to post review part $body_file after 3 attempts"
+              exit 1
+            fi
+          done < "$RUNNER_TEMP/review-comment-$SLUG.parts"
 
   summarize:
     needs: [setup, review]
-    # With the dsh engine every leg skips a fork PR, so there is nothing to
-    # merge: skip the job instead of failing on zero artifacts or posting an
-    # "absent model" summary. claude-code keeps its existing behavior.
-    if: ${{ !cancelled() && needs.setup.outputs.too_large != 'true' && needs.setup.outputs.mode == 'multi' && !(needs.setup.outputs.engine == 'dsh' && needs.setup.outputs.is_fork == 'true') }}
+    # Skip when the leg handoff cannot post: fork pull_request runs (read-only
+    # token) and dsh fork runs (the engine refuses forks). Otherwise summarize
+    # would fail on zero collected reviews. An issue_comment fork run has a
+    # write token and is still summarized for claude-code.
+    if: ${{ !cancelled() && needs.setup.outputs.too_large != 'true' && needs.setup.outputs.mode == 'multi' && needs.setup.outputs.handoff_blocked != 'true' }}
     runs-on: ${{ inputs.runs_on }}
     concurrency:
       group: claude-review-summary-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name }}
@@ -852,30 +957,89 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Download all review artifacts
-        uses: actions/download-artifact@v8
+      # Needed by every multi-model run, not only dsh: the collector lives in
+      # this repository, not in the caller's checkout. `job.workflow_repository`
+      # / `job.workflow_sha` identify the commit that defines this job.
+      - name: Check workflow-repo checkout context
+        # GHES does not expose job.workflow_repository / job.workflow_sha, and a
+        # private copy cannot be fetched: fail with the reason instead of an
+        # opaque checkout error.
+        shell: bash
+        env:
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [ -z "$WF_REPO" ] || [ -z "$WF_SHA" ]; then
+            echo "::error::job.workflow_repository/job.workflow_sha are unavailable. Multi-model review needs this repository's scripts; GitHub Enterprise Server does not expose these context members, and a private copy cannot be fetched. Use single-model claude-code."
+            exit 1
+          fi
+
+      - name: Checkout gatellm-code-review scripts
+        uses: actions/checkout@v7
         with:
-          pattern: claude-review-*
-          path: ./claude-reviews
-          merge-multiple: true
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .gatellm-code-review
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Collect review comments
+        # Each review leg posts its result as a PR comment with a
+        # run_id+attempt+slug marker. Fetch every attempt of this run and let
+        # the collector stitch the highest attempt per slug. Re-running only a
+        # failed leg recovers the earlier attempt's comments; re-running only
+        # summarize after a successful summary collects nothing because the
+        # leg comments were deleted.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EXPECTED_MATRIX: ${{ needs.setup.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          command -v python3 >/dev/null || {
+            echo "::error::python3 is required for the multi-model handoff (comment collection)"
+            exit 1
+          }
+          command -v gh >/dev/null || {
+            echo "::error::the GitHub CLI (gh) is required for the multi-model handoff (comment collection)"
+            exit 1
+          }
+          rm -rf ./claude-reviews
+          mkdir -p ./claude-reviews
+          echo "Collecting multi-model review comments for run ${RUN_ID}"
+          gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- gatellm-code-review:multi:${RUN_ID}:\"))) | {body}" \
+          | python3 -X utf8 ./.gatellm-code-review/scripts/collect-review-comments.py ./claude-reviews
 
       - name: Verify review outputs
         id: verify
         shell: bash
+        env:
+          EXPECTED_MATRIX: ${{ needs.setup.outputs.matrix }}
         run: |
           set -e
+          command -v python3 >/dev/null || {
+            echo "::error::python3 is required to verify the collected review outputs"
+            exit 1
+          }
           mkdir -p ./claude-reviews
-          COUNT=$(/usr/bin/find ./claude-reviews -name '*.md' 2>/dev/null | wc -l | tr -d ' ')
+          COUNT=$(find ./claude-reviews -name '*.md' 2>/dev/null | wc -l | tr -d ' ')
           echo "Collected $COUNT review file(s):"
           ls -la ./claude-reviews/ || true
           if [ "$COUNT" -eq 0 ]; then
-            # For the dsh engine this is also what a fork PR looks like when the
-            # setup job could not resolve the fork status (e.g. an issue_comment
-            # rerun whose API lookup failed): every leg skipped on purpose, so
-            # say that instead of leaving a bare "no output" failure.
-            echo "::error::All review jobs produced no output; skipping summary comment. If this is a fork PR reviewed by the dsh engine, the review legs skip by design and this failure is expected."
+            # Reachable causes: a leg failed before posting, a part post
+            # exhausted its retries, or only the summarize job was re-run after
+            # a successful summary already deleted the leg comments. Blocked
+            # fork handoffs skip this job before it starts.
+            echo "::error::All review jobs produced no output; skipping summary comment. A leg failed before posting, a part post exhausted its retries, or this is a summarize-only re-run after the leg comments were deleted."
             exit 1
           fi
+          # A leg that never posted a comment would otherwise be omitted from
+          # the summary without a trace. Compare against the planned matrix.
+          python3 -X utf8 ./.gatellm-code-review/scripts/verify-review-outputs.py ./claude-reviews
           echo "count=$COUNT" >> $GITHUB_OUTPUT
 
       - name: Minimize old Claude comments
@@ -884,18 +1048,30 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const prNumber = context.payload.pull_request?.number ?? context.payload.issue?.number;
-            const { data: comments } = await github.rest.issues.listComments({
-              owner,
-              repo,
-              issue_number: prNumber,
-            });
+            // Paginate: the comment handoff adds several comments per run, so a
+            // busy PR quickly exceeds the unpaginated 30-comment default.
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              {
+                owner,
+                repo,
+                issue_number: prNumber,
+                per_page: 100,
+              },
+            );
+            const runId = String(context.runId);
+            const currentLegMarker = `<!-- gatellm-code-review:multi:${runId}:`;
             const claudeComments = comments.filter(
               (c) =>
                 c.user.login.toLowerCase().includes('claude') ||
                 (c.user.login === 'github-actions[bot]' && c.body.startsWith('**Claude')) ||
                 // Comments posted by the dsh engine carry a hidden marker; fold
                 // them too so switching engines does not accumulate stale reviews.
-                (c.user.login === 'github-actions[bot]' && c.body.includes('<!-- gatellm-code-review')),
+                // Current-run leg comments stay visible until the summary posts,
+                // so a failed summary leaves the reviews readable.
+                (c.user.login === 'github-actions[bot]' &&
+                  c.body.includes('<!-- gatellm-code-review') &&
+                  !c.body.includes(currentLegMarker)),
             );
             for (const comment of claudeComments) {
               await github.graphql(
@@ -1015,19 +1191,8 @@ jobs:
           echo "claude_path=${CLAUDE_PATH}" >> $GITHUB_OUTPUT
           echo "Resolved Claude CLI path: ${CLAUDE_PATH:-<empty>}"
 
-      # Same source checkout as the review job: `job.workflow_repository` /
-      # `job.workflow_sha` are documented `job` context members (verified
-      # 2026-11-11), unavailable on GHES, and read with the caller's default
-      # `github.token`, so a public copy of this repository is required.
-      - name: Checkout gatellm-code-review scripts
-        if: needs.setup.outputs.engine == 'dsh'
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .gatellm-code-review
-          sparse-checkout: scripts
-          persist-credentials: false
+      # The workflow-repo scripts were checked out before comment collection;
+      # the dsh steps below reuse that copy.
 
       - name: Check Node.js for dsh
         id: dsh_node
@@ -1112,14 +1277,15 @@ jobs:
             - Code snippets, technical terms, and file paths may remain in their original language
             - This is a mandatory requirement and must not be ignored
 
-            Below are the guidelines for this review; the **language requirement ({{ inputs.review_language || 'English' }}), TODO Fix List format, and Output formatting requirements apply equally to your summary comment**:
+            Below are the guidelines for this review; the **language requirement (${{ inputs.review_language || 'English' }}), TODO Fix List format, and Output formatting requirements apply equally to your summary comment**:
             <review-guidelines>
             ${{ inputs.prompt }}
             </review-guidelines>
 
             Final output requirements:
             - Post **exactly one** PR comment (run `gh pr comment` with the Bash tool); do not post multiple.
-            - The first line of the comment states this is a joint review summary from N models (list model names).
+            - The very first line of the comment must be this hidden marker: <!-- gatellm-code-review:summary:${{ github.run_id }}:${{ github.run_attempt }} -->
+            - The first line after that marker states this is a joint review summary from N models (list model names).
             - Comment structure:
               - Opening line stating the list of models in the joint review
               - Merged and deduplicated findings analysis (with confidence annotations, ordered by severity)
@@ -1131,48 +1297,50 @@ jobs:
                 <summary>Original Review: <model-name></summary>
                 (Original content. Note: there must be a blank line between the <details> tag and the content for markdown to render correctly.)
                 </details>
-            - GitHub comment limit is 65536 characters: if the total original reviews are too large, proportionally truncate the collapsed-block content and note "Truncated; full content in workflow artifacts"; the summary body and TODO list must not be truncated.
+            - GitHub comment limit is 65536 characters: if the total original reviews are too large, proportionally truncate the collapsed-block content and note "Truncated to fit the comment limit; the full per-model reviews are in the review run's job logs"; the summary body and TODO list must not be truncated.
             - Do not perform any other PR operations beyond this one comment.
           claude_args: |
             --allowedTools "Read,Glob,mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh api:*)"
             ${{ needs.setup.outputs.summary_model != '' && format('--model {0}', needs.setup.outputs.summary_model) || '' }}
 
-      - name: Relocate execution log (summarize)
-        id: relocate_summary_log
-        if: always()
+      - name: Echo Claude execution log tail (summary)
+        # No artifacts: echo a bounded tail of the summarize transcript.
+        if: always() && needs.setup.outputs.engine == 'claude-code'
         shell: bash
+        env:
+          EXEC_FILE: ${{ steps.summarize_1.outputs.execution_file }}
+          ANTHROPIC_SECRET: ${{ env.ANTHROPIC_API_KEY }}
+          GITHUB_SECRET: ${{ github.token }}
         run: |
-          src="${{ steps.summarize_1.outputs.execution_file }}"
-          if [ -z "$src" ] || [ ! -f "$src" ]; then
-            echo "No execution file found (steps.summarize_1.outputs.execution_file empty or missing); skipping"
-            echo "dst=" >> $GITHUB_OUTPUT
-            exit 0
+          if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
+            echo "::group::Claude summarize log (last 200 lines; literal secrets redacted)"
+            # Only the literal API key and token are replaced; encoded or
+            # transformed forms are not detected (unlike the dsh scrubber).
+            text="$(tail -n 200 "$EXEC_FILE" 2>/dev/null || true)"
+            for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
+              [ -n "$value" ] || continue
+              text="${text//"$value"/***}"
+            done
+            printf '%s\n' "$text" | sed 's/^/  /' || true
+            echo "::endgroup::"
           fi
-          proj_dir=$(ls -td ~/.claude/projects/*/ 2>/dev/null | head -1 || true)
-          sid="unknown"
-          if [ -n "$proj_dir" ]; then
-            latest=$(ls -t "$proj_dir"/*.jsonl 2>/dev/null | head -1 || true)
-            [ -n "$latest" ] && sid=$(basename "$latest" .jsonl)
-          fi
-          dst="/tmp/claude-execution-output-${sid}-${{ github.run_id }}-summary-attempt${{ github.run_attempt }}.json"
-          cp "$src" "$dst"
-          echo "Copied execution log to $dst"
-          echo "dst=$dst" >> $GITHUB_OUTPUT
 
-      - name: Upload execution log (summarize)
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: claude-exec-log-summary
-          path: |
-            /tmp/claude-execution-output-*-${{ github.run_id }}-*.json
-            /tmp/dsh-execution-output-*-${{ github.run_id }}-*
-          retention-days: 3
-          overwrite: true
-          if-no-files-found: ignore
+      - name: Delete per-leg review comments
+        # Only after the merged summary actually posted: the leg comments are the
+        # only copy of each model's review now that artifacts are gone, so a failed
+        # summary must leave them in place.
+        if: ${{ !cancelled() && (steps.summarize_1.outcome == 'success' || steps.summary_dsh.outcome == 'success') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: bash ./.gatellm-code-review/scripts/delete-leg-comments.sh
 
       - name: Clean up dsh diagnostics (summarize)
-        # After the upload; the summarize leg's slug is `summary`.
+        # The summarize leg's slug is `summary`.
         if: always()
         shell: bash
         run: rm -rf /tmp/dsh-execution-output-summary-${{ github.run_id }}-attempt*

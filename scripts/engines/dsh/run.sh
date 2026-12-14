@@ -9,7 +9,7 @@
 #   DSH_BIN        resolved executable (detect.sh or install.sh)
 #   DSH_PATCH_FILE optional path for the generated patch layer
 #   OUTPUT_FILE    multi-mode review only: where to write the review body
-#   LOG_SLUG       artifact-friendly label (review / summary / matrix slug)
+#   LOG_SLUG       job-log-friendly label (review / summary / matrix slug)
 #
 # Exit code: dsh's own exit code (0 only when the turn completed).
 set -uo pipefail
@@ -25,8 +25,8 @@ PR_NUMBER="${PR_NUMBER:?PR_NUMBER is required}"
 DSH_BIN="${DSH_BIN:-}"
 LOG_SLUG="${LOG_SLUG:-review}"
 
-# The existing artifacts use /tmp explicitly; keep both logs in the same place
-# so a single upload glob covers every engine.
+# The diagnostics use /tmp explicitly; keep both logs in the same place so a
+# single cleanup glob covers every engine.
 LOG_DIR="/tmp/dsh-execution-output-${LOG_SLUG}-${GITHUB_RUN_ID:-local}-attempt${GITHUB_RUN_ATTEMPT:-1}"
 
 if [ -z "$DSH_BIN" ] || [ ! -x "$DSH_BIN" ]; then
@@ -108,7 +108,7 @@ rm -rf "$LOG_DIR"
 mkdir -p "$LOG_DIR"
 
 # Diagnostics are staged inside the throwaway DSH_HOME and published to LOG_DIR
-# only after they have been scrubbed. LOG_DIR is what the upload step ships, so
+# only after they have been scrubbed. LOG_DIR is what the job log echoes, so
 # if it only ever receives scrubbed files, an unscrubbable file cannot leak even
 # when it also cannot be deleted.
 RAW_DIR="$DSH_HOME/raw"
@@ -217,7 +217,7 @@ echo "Running dsh (role=$ROLE, mode=$MODE, prompt ${PROMPT_BYTES} bytes, timeout
 #
 # stderr goes to a file first and is echoed afterwards rather than through a
 # process-substitution `tee`: bash does not wait for a process substitution, so
-# an asynchronous tee can still be writing when we redact and upload, leaving
+# an asynchronous tee can still be writing when we redact and publish, leaving
 # the tail (possibly the credential-bearing part) unscrubbed.
 run_with_timeout "$TURN_TIMEOUT" "$DSH_BIN" --profile headless --patch "$PATCH_FILE" "$PROMPT" > "$RAW_DIR/final.md" 2> "$RAW_DIR/stderr.log"
 STATUS=$?
@@ -236,16 +236,16 @@ if [ -f "$PATCH_FILE" ]; then
   cp "$PATCH_FILE" "$RAW_DIR/patch.yml" 2>/dev/null || true
 fi
 
-# --- Redact credentials from uploaded diagnostics -------------------------
+# --- Redact credentials from published diagnostics ------------------------
 # The agent runs with the gateway key and the GitHub token in its environment.
 # `stderr.log` and the session transcript are written by tools we do not
-# control, so scrub the literal secret values before the upload step can ship
-# them; artifacts are readable by anyone with repository read access.
+# control, so scrub the literal secret values before the job log can echo
+# them; job logs are readable by anyone with repository read access.
 #
 # Fail closed by construction: this runs against the staging directory, and
 # only files that survive it are published to LOG_DIR. A file that cannot be
 # scrubbed is deleted from staging; if even the delete fails, nothing at all is
-# published, so the upload directory never receives a file we could not clean.
+# published, so the publish directory never receives a file we could not clean.
 # Every failure is announced rather than silently ignored.
 #
 # The variants below are the encodings a log can realistically record instead of
@@ -300,10 +300,10 @@ redact_secrets() {
     esac
     secret_list="$secret_list|$s"
     # A secret whose variants cannot be derived is not scrubbed at all: fail
-    # closed for the whole upload rather than ship a partial match.
+    # closed for the whole publish rather than echo a partial match.
     if ! variants="$(secret_variants "$s")"; then
       PUBLISH_BLOCKED=1
-      echo "::error::Could not redact credentials: failed to derive the scrubber patterns; withholding all dsh diagnostics from the upload rather than risk shipping a credential."
+      echo "::error::Could not redact credentials: failed to derive the scrubber patterns; withholding all dsh diagnostics from the job log rather than risk exposing a credential."
       return 0
     fi
     while IFS= read -r variant; do
@@ -311,7 +311,7 @@ redact_secrets() {
       # Escape sed's regex metacharacters so the variant is matched literally.
       if ! escaped="$(printf '%s' "$variant" | sed 's/[][\\.*^$|&/]/\\&/g')"; then
         PUBLISH_BLOCKED=1
-        echo "::error::Could not redact credentials: failed to escape a scrubber pattern; withholding all dsh diagnostics from the upload rather than risk shipping a credential."
+        echo "::error::Could not redact credentials: failed to escape a scrubber pattern; withholding all dsh diagnostics from the job log rather than risk exposing a credential."
         return 0
       fi
       dup=0
@@ -345,12 +345,12 @@ redact_secrets() {
       ! mv "$tmp" "$file" 2>/dev/null; then
       rm -f "$tmp" 2>/dev/null || true
       if rm -f "$file" 2>/dev/null && [ ! -e "$file" ]; then
-        echo "::warning::Could not redact credentials from '$file'; removed it from the uploaded diagnostics."
+        echo "::warning::Could not redact credentials from '$file'; removed it from the published diagnostics."
       else
         # Removal failed too: the staged file cannot be proven clean, so no
-        # diagnostics are published at all. Nothing here is ever uploaded.
+        # diagnostics are published at all. Nothing here is ever echoed.
         PUBLISH_BLOCKED=1
-        echo "::error::Could not redact or remove '$file'; withholding all dsh diagnostics from the upload rather than risk shipping a credential."
+        echo "::error::Could not redact or remove '$file'; withholding all dsh diagnostics from the job log rather than risk exposing a credential."
       fi
     fi
   done < <(find "$dir" -type f 2>/dev/null)
@@ -358,28 +358,50 @@ redact_secrets() {
 }
 redact_secrets "$RAW_DIR"
 
-# Publish only the files that survived redaction into the upload directory.
+# Publish only the files that survived redaction into the diagnostics directory.
 publish_diagnostics() {
   local src="$1" dest="$2" file rel
   if [ "$PUBLISH_BLOCKED" -ne 0 ]; then
-    echo "::warning::dsh diagnostics were withheld from the upload because at least one file could not be redacted or removed."
+    echo "::warning::dsh diagnostics were withheld from the job log because at least one file could not be redacted or removed."
     return 0
   fi
   while IFS= read -r file; do
     rel="${file#"$src"/}"
     mkdir -p "$dest/$(dirname "$rel")" 2>/dev/null || true
     if ! cp -p "$file" "$dest/$rel" 2>/dev/null; then
-      echo "::warning::Could not publish the scrubbed diagnostics file '$rel'; it is omitted from the upload."
+      echo "::warning::Could not publish the scrubbed diagnostics file '$rel'; it is omitted from the job log."
     fi
   done < <(find "$src" -type f 2>/dev/null)
 }
 publish_diagnostics "$RAW_DIR" "$LOG_DIR"
 
 # Surface dsh's stderr in the job log only after redaction, so the workflow log
-# cannot show a credential the artifact no longer contains. Use the published
+# cannot show a credential the diagnostics no longer contain. Use the published
 # copy: if it was withheld, the unscrubbed original must not be echoed either.
 if [ -f "$LOG_DIR/stderr.log" ]; then
-  cat "$LOG_DIR/stderr.log" >&2 || true
+  sed 's/^/  /' "$LOG_DIR/stderr.log" >&2 || true
+fi
+# The cleanup step deletes the diagnostics directory, so echo the remaining
+# redacted evidence that answers "the turn succeeded but the review is wrong":
+# the dumped config and a bounded tail of each session transcript. Indent every
+# line: the content is untrusted, and a line starting with `::` would otherwise
+# be parsed as a workflow command.
+if [ -f "$LOG_DIR/dump-config.txt" ]; then
+  {
+    echo "::group::dsh dumped config (redacted)"
+    sed 's/^/  /' "$LOG_DIR/dump-config.txt" || true
+    echo "::endgroup::"
+  }
+fi
+if [ -d "$LOG_DIR/sessions" ]; then
+  {
+    echo "::group::dsh session transcripts (redacted, last 40 lines each)"
+    find "$LOG_DIR/sessions" -type f 2>/dev/null | while IFS= read -r session_file; do
+      echo "--- ${session_file#"$LOG_DIR"/}"
+      tail -n 40 "$session_file" 2>/dev/null | sed 's/^/  /' || true
+    done
+    echo "::endgroup::"
+  }
 fi
 
 # --- Multi-model handoff --------------------------------------------------

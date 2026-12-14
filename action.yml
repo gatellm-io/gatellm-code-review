@@ -525,10 +525,10 @@ runs:
           Before starting your review, run these commands to load context:
 
           1. Load your last review comment (to avoid repeating findings and build on previous feedback):
-          gh api repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments --jq '[.[] | select(.user.login == "github-actions[bot]")] | last | .body'
+          gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100&sort=created&direction=desc" --jq '([.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- gatellm-code-review:multi:") | not))] | first | .body) // empty'
 
           2. Load all user comments on this PR (to ensure you don't miss user feedback):
-          gh api repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments --jq '[.[] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security")] | .[] | "--- User: \(.user.login) ---\n\(.body)"'
+          gh api --paginate repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100 --jq '.[] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security") | "--- User: \(.user.login) ---\n\(.body)"'
 
           ${{ inputs.user_request != '' && format('User request: {0}\n', inputs.user_request) || '' }}
 
@@ -544,49 +544,29 @@ runs:
           --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh api:*),Bash(gh pr checks:*),Bash(gh repo view:*)"
           --model ${{ inputs.model }}
 
-    - name: Relocate execution log
-      id: relocate_review_log
-      if: failure()
+    - name: Echo Claude execution log tail
+      # No artifacts: echo a bounded tail so a failed review stays diagnosable.
+      if: always() && steps.engine.outputs.engine == 'claude-code'
       shell: bash
+      env:
+        EXEC_FILE: ${{ steps.review_1.outputs.execution_file }}
+        ANTHROPIC_SECRET: ${{ inputs.anthropic_api_key }}
+        GITHUB_SECRET: ${{ inputs.github_token }}
       run: |
-        src="${{ steps.review_1.outputs.execution_file }}"
-        if [ -z "$src" ] || [ ! -f "$src" ]; then
-          echo "No execution file found (steps.review_1.outputs.execution_file empty or missing); skipping"
-          echo "dst=" >> $GITHUB_OUTPUT
-          exit 0
+        if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
+          echo "::group::Claude execution log (last 200 lines; literal secrets redacted)"
+          # Literal values only; encoded forms are not detected.
+          text="$(tail -n 200 "$EXEC_FILE" 2>/dev/null || true)"
+          for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
+            [ -n "$value" ] || continue
+            text="${text//"$value"/***}"
+          done
+          printf '%s\n' "$text" | sed 's/^/  /' || true
+          echo "::endgroup::"
         fi
-        # `|| true` guards the glob lookup: on GitHub Actions HOME is overridden to a
-        # temp dir, so ~/.claude/projects/*/ may not exist -> ls exits 2, and under
-        # `set -e -o pipefail` the assignment would abort the script before sid's
-        # "unknown" fallback can apply. sid is cosmetic (artifact filename only).
-        proj_dir=$(ls -td ~/.claude/projects/*/ 2>/dev/null | head -1 || true)
-        sid="unknown"
-        if [ -n "$proj_dir" ]; then
-          latest=$(ls -t "$proj_dir"/*.jsonl 2>/dev/null | head -1 || true)
-          [ -n "$latest" ] && sid=$(basename "$latest" .jsonl)
-        fi
-        dst="/tmp/claude-execution-output-${sid}-${{ github.run_id }}-attempt${{ github.run_attempt }}.json"
-        cp "$src" "$dst"
-        echo "Copied execution log to $dst"
-        echo "dst=$dst" >> $GITHUB_OUTPUT
-
-    - name: Upload execution log
-      # The Claude log is only useful when something failed; a dsh turn that
-      # succeeds but comes out wrong needs its diagnostics too, so dsh always
-      # uploads (matching the reusable workflow's `if: always()`).
-      if: failure() || steps.engine.outputs.engine == 'dsh'
-      uses: actions/upload-artifact@v7
-      with:
-        name: claude-exec-log
-        path: |
-          /tmp/claude-execution-output-*-${{ github.run_id }}-*.json
-          /tmp/dsh-execution-output-*-${{ github.run_id }}-*
-        retention-days: 1
-        overwrite: true
-        if-no-files-found: ignore
 
     - name: Clean up dsh diagnostics
-      # Runs after the upload: on a reused self-hosted runner the session
+      # On a reused self-hosted runner the session
       # transcript must not accumulate under /tmp between runs. Scoped to this
       # action's own slug so a parallel matrix leg's directory is untouched.
       if: always()

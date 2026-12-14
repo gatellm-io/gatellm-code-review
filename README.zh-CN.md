@@ -168,7 +168,7 @@ git push origin v1 --force
 
 setup 任务根据解析出的 `models` 数量决定模式:
 
-- `models` 解析为 ≥2 → `mode=multi`:矩阵并行审查;结果写入 `./claude-review-output.md`,打包为 artifact;`summarize` 任务下载所有 artifact,合并、去重、标注置信度,并发布一条汇总评论。
+- `models` 解析为 ≥2 → `mode=multi`:矩阵并行审查;结果写入 `./claude-review-output.md`,以带隐藏标记的 PR 评论交接;`summarize` 任务收集同 run 的 bot 评论(长评论分片后拼接),合并、去重、标注置信度,发布一条汇总评论后删除分腿评论。
 - `models` 解析为 ≤1 → `mode=single`:单模型审查,直接发布 PR 评论。
 
 > Composite action 始终为单模型模式,等价于 `mode=single`。
@@ -201,12 +201,9 @@ setup 任务根据解析出的 `models` 数量决定模式:
 
 完整细节见 `action.yml` / 工作流文件中的 `prompt` 默认值。
 
-### 运行产物(Artifacts)
+### 无 Actions artifact
 
-每次运行会上传 artifact 供调试(在工作流运行摘要页下载):
-
-- `claude-exec-log*`(composite action 与 reusable workflow):Claude 执行日志,保留 3 天。
-- `claude-review-*`(仅多模型):每个模型的原始审查 markdown,保留 7 天;`summarize` 任务消费它们生成合并评论。
+按组织策略，本 action 不上传 Actions artifact。多模型交接走上面描述的隐藏标记 PR 评论；调试证据是 job log，以及汇总发布前的分腿评论。dsh 诊断留在 runner 的 `/tmp` 下，由 `if: always()` 清理步骤删除。
 
 ## 本地校验
 

@@ -1,5 +1,7 @@
 # Claude Auto Review
 
+> This translation may lag the English README. Artifact uploads were removed: multi-model results are handed off as hidden-marker PR comments, and diagnostics stay under `/tmp` on the runner with an `if: always()` cleanup step.
+
 **Languages:** [English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Русский](README.ru.md) | [Português](README.pt.md)
 
 > 영문 버전이 권위 있는 원본입니다. 다른 언어는 커뮤니티 번역으로, 원본보다 뒤처질 수 있습니다.
@@ -168,7 +170,7 @@ git push origin v1 --force
 
 setup 잡은 파싱된 `models` 수를 기준으로 모드를 결정합니다:
 
-- `models`가 ≥2로 파싱 → `mode=multi`: 매트릭스 병렬 리뷰; 결과는 `./claude-review-output.md`에 기록되어 아티팩트로 패키징; `summarize` 잡이 모든 아티팩트를 다운로드하여 병합, 중복 제거, 신뢰도 표시 후 하나의 요약 코멘트를 게시.
+- `models`가 ≥2로 파싱 → `mode=multi`: 매트릭스 병렬 리뷰; 각 모델 레그는 결과를 숨김 마커가 있는 PR 코멘트로 전달; `summarize` 잡이 같은 run의 코멘트를 수집하고(긴 리뷰는 분할 게시 후 재조립), 병합·중복 제거·신뢰도 표시 후 요약 코멘트를 게시한 뒤 레그 코멘트를 삭제.
 - `models`가 ≤1로 파싱 → `mode=single`: 단일 모델 리뷰, PR 코멘트를 직접 게시.
 
 > Composite Action은 항상 단일 모델 모드이며, `mode=single`과 동일합니다.
@@ -201,12 +203,10 @@ setup 잡은 파싱된 `models` 수를 기준으로 모드를 결정합니다:
 
 자세한 내용은 `action.yml` / 워크플로 파일의 `prompt` 기본값을 참조하세요.
 
-### 아티팩트
+### 아티팩트 없음
 
-각 실행은 디버깅을 위해 아티팩트를 업로드합니다(워크플로 실행 요약 페이지에서 다운로드 가능):
+조직 정책에 따라 이 action은 Actions 아티팩트를 업로드하지 않습니다. 다중 모델 결과는 숨김 마커가 있는 PR 코멘트로 전달되며, 진단 정보는 runner의 `/tmp`에 남고 `if: always()` 정리 단계에서 삭제됩니다. 자세한 내용은 `README.md`를 참조하세요.
 
-- `claude-exec-log*` (composite action 및 reusable workflow): Claude 실행 로그, 3일 보관.
-- `claude-review-*` (다중 모델 전용): 각 모델의 원본 리뷰 마크다운, 7일 보관; summarize 잡이 이를 가져와 병합된 코멘트를 생성합니다.
 
 ## 로컬 검증
 

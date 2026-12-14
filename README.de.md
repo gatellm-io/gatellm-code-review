@@ -1,5 +1,7 @@
 # Claude Auto Review
 
+> This translation may lag the English README. Artifact uploads were removed: multi-model results are handed off as hidden-marker PR comments, and diagnostics stay under `/tmp` on the runner with an `if: always()` cleanup step.
+
 **Languages:** [English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Русский](README.ru.md) | [Português](README.pt.md)
 
 > Die englische Version ist die autoritative Quelle. Andere Sprachen sind Community-Übersetzungen und können hinterherhinken.
@@ -168,7 +170,7 @@ git push origin v1 --force
 
 Der setup-Job entscheidet den Modus basierend auf der geparsten `models`-Anzahl:
 
-- `models` parst zu ≥2 → `mode=multi`: paralleles Matrix-Review; Ergebnisse werden nach `./claude-review-output.md` geschrieben und als Artifact paketiert; der `summarize`-Job lädt alle Artifacts herunter, fasst zusammen, dedupliziert, annotiert die Konfidenz und postet einen Zusammenfassungs-Kommentar.
+- `models` parst zu ≥2 → `mode=multi`: paralleles Matrix-Review; jede Modell-Leg übergibt ihr Ergebnis als PR-Kommentar mit verstecktem Marker; der `summarize`-Job sammelt die Kommentare desselben Runs (lange Reviews werden gestückelt gepostet und wieder zusammengesetzt), fasst zusammen, dedupliziert, annotiert die Konfidenz und postet einen Zusammenfassungs-Kommentar, danach werden die Leg-Kommentare gelöscht.
 - `models` parst zu ≤1 → `mode=single`: Einzelmodell-Review, postet direkt einen PR-Kommentar.
 
 > Die Composite-Action ist immer im Einzelmodell-Modus, äquivalent zu `mode=single`.
@@ -201,12 +203,10 @@ Die Sprache der Kommentare wird über `review_language` gesteuert (Standard Engl
 
 Einzelheiten zum Standard-`prompt` siehe `action.yml` / die Workflow-Datei.
 
-### Artifacts
+### Keine Artifacts
 
-Jeder Lauf lädt Artifacts zum Debuggen hoch (Download über die Summary-Seite des Workflow-Laufs):
+Laut Organisationsrichtlinie lädt diese Action keine Actions-Artifacts hoch. Multi-Modell-Ergebnisse werden als PR-Kommentare mit versteckten Markern übergeben; Diagnosedaten bleiben unter `/tmp` auf dem Runner und werden vom `if: always()`-Aufräumschritt entfernt. Details siehe `README.md`.
 
-- `claude-exec-log*` (Composite-Action und Reusable-Workflow): Claude-Ausführungsprotokolle, 3 Tage aufbewahrt.
-- `claude-review-*` (nur Multi-Modell): rohes Review-Markdown jedes Modells, 7 Tage aufbewahrt; der summarize-Job verwendet sie, um den zusammengeführten Kommentar zu erstellen.
 
 ## Lokale Validierung
 

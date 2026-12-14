@@ -1,5 +1,7 @@
 # Claude Auto Review
 
+> This translation may lag the English README. Artifact uploads were removed: multi-model results are handed off as hidden-marker PR comments, and diagnostics stay under `/tmp` on the runner with an `if: always()` cleanup step.
+
 **Languages:** [English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Русский](README.ru.md) | [Português](README.pt.md)
 
 > Английская версия является авторитетным источником. Другие языки — переводы сообщества и могут отставать от оригинала.
@@ -168,7 +170,7 @@ git push origin v1 --force
 
 Задача setup определяет режим на основе количества распарсенных `models`:
 
-- `models` парсится в ≥2 → `mode=multi`: матричное параллельное ревью; результаты пишутся в `./claude-review-output.md`, упаковываются как артефакт; задача `summarize` скачивает все артефакты, сливает, дедуплицирует, помечает уверенность и постит один summary-комментарий.
+- `models` парсится в ≥2 → `mode=multi`: матричное параллельное ревью; каждая модель передаёт результат через PR-комментарий со скрытым маркером; задача `summarize` собирает комментарии того же run (длинные ревью публикуются частями и склеиваются обратно), сливает, дедуплицирует, помечает уверенность и постит summary-комментарий, после чего удаляет комментарии ног.
 - `models` парсится в ≤1 → `mode=single`: одномодельное ревью, постит PR-комментарий напрямую.
 
 > Composite action всегда в одномодельном режиме, эквивалентно `mode=single`.
@@ -201,12 +203,10 @@ git push origin v1 --force
 
 Полные детали см. в дефолтах `prompt` в `action.yml` / файле workflow.
 
-### Артефакты
+### Без артефактов
 
-Каждый запуск загружает артефакты для отладки (скачивание со страницы сводки запуска workflow):
+Согласно политике организации, этот action не загружает Actions-артефакты. Результаты многомодельного ревью передаются через PR-комментарии со скрытыми маркерами; диагностика остаётся в `/tmp` на runner и удаляется шагом очистки `if: always()`. Подробности см. в `README.md`.
 
-- `claude-exec-log*` (composite action и reusable workflow): журналы выполнения Claude, хранятся 3 дня.
-- `claude-review-*` (только многомодельный): исходный markdown ревью каждой модели, хранится 7 дней; задача summarize использует их для формирования объединённого комментария.
 
 ## Локальная валидация
 
