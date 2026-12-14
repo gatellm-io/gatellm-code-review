@@ -657,7 +657,7 @@ jobs:
             Before starting your review, run these commands to load context:
 
             1. Load your last review comment (to avoid repeating findings and build on previous feedback; requires jq):
-            gh api --paginate --slurp repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100 | jq -r '[.[][] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- gatellm-code-review:multi:") | not))] | last | .body'
+            gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100&sort=created&direction=desc" --jq '([.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- gatellm-code-review:multi:") | not))] | first | .body) // empty'
 
             2. Load all user comments on this PR (to ensure you don't miss user feedback):
             gh api --paginate repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100 --jq '.[] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security") | "--- User: \(.user.login) ---\n\(.body)"'
@@ -673,7 +673,7 @@ jobs:
 
             ${{ needs.setup.outputs.mode == 'single' && 'Use `gh pr comment` with your Bash tool to leave your review as a comment on the PR.' || '' }}${{ needs.setup.outputs.mode == 'multi' && 'IMPORTANT: Do NOT post any comment to the PR. Instead, write your complete review in Markdown to the file `./claude-review-output.md` in the current working directory using the Write tool. The file content must be exactly the review body you would otherwise post, nothing else.' || '' }}
           claude_args: |
-            --allowedTools "${{ needs.setup.outputs.mode == 'multi' && 'Write,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh api:*),Bash(gh pr checks:*),Bash(gh repo view:*),Bash(jq:*)' || 'mcp__github_inline_comment__create_inline_comment,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh api:*),Bash(gh pr checks:*),Bash(gh repo view:*),Bash(jq:*)' }}"
+            --allowedTools "${{ needs.setup.outputs.mode == 'multi' && 'Write,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh api:*),Bash(gh pr checks:*),Bash(gh repo view:*)' || 'mcp__github_inline_comment__create_inline_comment,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh api:*),Bash(gh pr checks:*),Bash(gh repo view:*)' }}"
             ${{ matrix.model != '' && format('--model {0}', matrix.model) || '' }}
 
       - name: Clean up dsh diagnostics
@@ -1234,7 +1234,7 @@ jobs:
             - GitHub comment limit is 65536 characters: if the total original reviews are too large, proportionally truncate the collapsed-block content and note "Truncated to fit the comment limit; the full per-model reviews are in the review run's job logs"; the summary body and TODO list must not be truncated.
             - Do not perform any other PR operations beyond this one comment.
           claude_args: |
-            --allowedTools "Read,Glob,mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh api:*),Bash(jq:*)"
+            --allowedTools "Read,Glob,mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh api:*)"
             ${{ needs.setup.outputs.summary_model != '' && format('--model {0}', needs.setup.outputs.summary_model) || '' }}
 
       - name: Echo Claude execution log tail (summary)

@@ -46,6 +46,13 @@ def collect(lines, out_dir):
             )
             invalid += 1
             continue
+        if not isinstance(body, str):
+            print(
+                "::error::a review-comment line has a non-string body",
+                file=sys.stderr,
+            )
+            invalid += 1
+            continue
         m = MARKER.match(body)
         if not m:
             continue

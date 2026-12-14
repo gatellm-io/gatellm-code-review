@@ -702,6 +702,12 @@ assert_eq "collect: a non-JSON input line fails" 1 "$?"
 assert_contains "collect: the bad line is reported" "$(cat "$tmpdir/out")" \
   "cannot parse a review-comment line"
 
+printf '%s\n' '{"body":null}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: a non-string body fails" 1 "$?"
+assert_contains "collect: the non-string body is reported" "$(cat "$tmpdir/out")" \
+  "non-string body"
+
 # Round-trip through the real chunker and the real collector. The chunker
 # splits on UTF-8 bytes, so every posted body stays under GitHub's 65536
 # (UTF-8 bytes >= characters) and rejoins byte-for-byte.
@@ -1152,8 +1158,8 @@ for name in (
             bad_queries.append(f"{name}:{line_no}")
 if bad_queries:
     fail("prompt context queries combine --slurp with --jq (gh rejects it): " + ", ".join(bad_queries))
-elif workflow_text.count("| jq -r") < 1 or "| jq -r" not in action_text:
-    fail("last-review query does not pipe --slurp output to jq")
+elif "sort=created&direction=desc" not in workflow_text or "sort=created&direction=desc" not in action_text:
+    fail("last-review query does not read the newest comments first")
 elif 'contains("<!-- gatellm-code-review:multi:")' not in action_text:
     fail("action.yml last-review query can select a multi-model leg comment")
 else:
