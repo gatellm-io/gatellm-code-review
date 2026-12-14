@@ -282,6 +282,7 @@ jobs:
             // Authoritative for issue_comment too, where the payload has no head repo.
             const isFork = forkOf(pr.head);
             core.setOutput('is_fork', String(isFork));
+            emitHandoffBlocked(isFork);
             core.info(`PR head repo: ${pr.head?.repo?.full_name ?? '(deleted)'}; is_fork=${isFork}`);
             const totalLines = pr.additions + pr.deletions;
             core.info(`PR total changed lines: ${totalLines} (additions: ${pr.additions}, deletions: ${pr.deletions})`);
@@ -747,8 +748,9 @@ jobs:
           echo "Packaged review output to $OUT"
 
       - name: Post review output as PR comment
-        # 组织策略：不推 Actions artifact。多模型评审的交接改为带隐藏标记的 PR 评论，
-        # summarize job 收集同 run 的标记评论后合并并删除。
+        # Org policy: no Actions artifacts. Multi-model handoff uses
+        # marker-tagged PR comments; the summarize job collects this run's
+        # markers, merges them, and deletes the leg comments.
         if: ${{ !cancelled() && needs.setup.outputs.mode == 'multi' && needs.setup.outputs.handoff_blocked != 'true' && steps.review_dsh.outputs.skipped != 'true' }}
         shell: bash
         env:
@@ -953,10 +955,12 @@ jobs:
           persist-credentials: false
 
       - name: Collect review comments
-        # 每个 review 腿把结果写成带 run_id+attempt+slug 标记的 PR 评论；这里取回同 run
-        # 的所有 attempt，由 collector 按 slug 取最高 attempt 拼接。只重跑失败的 leg 可以
-        # 拿到上一 attempt 的评论；但摘要成功发布后分腿评论已被删除，只重跑 summarize
-        # 无法恢复它们（这种重跑会因收集为空而失败）。
+        # Each review leg posts its result as a PR comment with a
+        # run_id+attempt+slug marker. Fetch every attempt of this run and let
+        # the collector stitch the highest attempt per slug. Re-running only a
+        # failed leg recovers the earlier attempt's comments; re-running only
+        # summarize after a successful summary collects nothing because the
+        # leg comments were deleted.
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1291,13 +1295,6 @@ jobs:
             printf '%s\n' "$text" | sed 's/^/  /' || true
             echo "::endgroup::"
           fi
-
-      - name: Record successful summary handoff
-        # Deterministic signal for the delete step: it does not depend on the
-        # model placing its hidden marker on the first line.
-        if: ${{ !cancelled() && (steps.summarize_1.outcome == 'success' || steps.summary_dsh.outcome == 'success') }}
-        shell: bash
-        run: touch "$RUNNER_TEMP/summary-posted-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
       - name: Delete per-leg review comments
         # Only after the merged summary actually posted: the leg comments are the

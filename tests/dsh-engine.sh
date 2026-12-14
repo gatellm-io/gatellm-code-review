@@ -824,9 +824,11 @@ assert_eq "delete: exactly the listed IDs are deleted" 2 \
 assert_contains "delete: the first leg is deleted" "$(cat "$tmpdir/gh.log")" "comments/9002"
 assert_contains "delete: the second leg is deleted" "$(cat "$tmpdir/gh.log")" "comments/9003"
 
+# A successful summarize step without an observed summary comment must not
+# delete the only copy of the reviews.
 : > "$tmpdir/summary-posted-77-2"
-run_delete "job signal" env FAKE_SUMMARY=0
-assert_eq "delete: the job signal alone deletes the legs" 2 \
+run_delete "signal without comment" env FAKE_SUMMARY=0
+assert_eq "delete: a step-success signal without a comment deletes nothing" 0 \
   "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
 
 run_delete "no summary" env FAKE_SUMMARY=0
@@ -1179,10 +1181,16 @@ elif "command -v gh" not in delete_script:
     fail("delete: deletion does not fail clearly when gh is missing")
 elif "fromdateiso8601" in delete_script:
     fail("delete: a wall-clock sweep can delete a concurrent run's leg comments")
-elif "summary-posted-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" not in workflow_text:
-    fail("workflow: no deterministic summary handoff signal is recorded")
+elif "summary-posted" in workflow_text:
+    fail("workflow: deletion is gated on a signal instead of an observed summary")
 elif "handoff_blocked: ${{ steps.plan.outputs.handoff_blocked }}" not in workflow_text:
     fail("workflow: the setup job does not expose handoff_blocked")
+elif not all(
+    any("emitHandoffBlocked(" in later for later in workflow_text.splitlines()[i + 1:i + 3])
+    for i, line in enumerate(workflow_text.splitlines())
+    if "core.setOutput('is_fork'" in line
+):
+    fail("workflow: an is_fork assignment does not emit handoff_blocked")
 else:
     ok("workflow: deletion is gated, attempt-scoped and delegated to the tested script")
 
