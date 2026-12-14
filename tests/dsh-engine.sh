@@ -976,17 +976,19 @@ for step_name in ("Package review output", "Post review output as PR comment"):
     body = next((b for _, _, n, b in workflow_steps if n == step_name), None)
     if body is None or "steps.review_dsh.outputs.skipped != 'true'" not in body:
         fail(f"workflow: '{step_name}' is not gated on the dsh skip result")
-    elif "needs.setup.outputs.is_fork != 'true'" not in body:
-        fail(f"workflow: '{step_name}' posts with a read-only fork token")
+    elif "needs.setup.outputs.is_fork == 'true' && (needs.setup.outputs.engine == 'dsh' || github.event_name == 'pull_request')" not in body:
+        fail(f"workflow: '{step_name}' posts when the fork handoff is blocked")
     else:
         ok(f"workflow: '{step_name}' is skipped for a fork PR")
 
 if "is_fork: ${{ steps.plan.outputs.is_fork }}" not in workflow_text:
     fail("workflow: the setup job does not expose is_fork")
-elif "needs.setup.outputs.is_fork != 'true'" not in workflow_text:
-    fail("workflow: the summarize job is not gated on the fork status")
+elif "needs.setup.outputs.is_fork == 'true' && (needs.setup.outputs.engine == 'dsh' || github.event_name == 'pull_request')" not in workflow_text:
+    fail("workflow: the summarize job is not gated on the blocked fork handoff")
+elif "!(needs.setup.outputs.mode == 'multi' && needs.setup.outputs.is_fork == 'true'" not in workflow_text:
+    fail("workflow: the review matrix still runs for a blocked fork handoff")
 else:
-    ok("workflow: summarize is skipped for a fork PR")
+    ok("workflow: blocked fork handoffs skip review, posting and summary")
 
 # The early-return paths must still fill is_fork (issue_comment payloads have no
 # head repo), or a dsh fork PR reaches summarize with zero artifacts.

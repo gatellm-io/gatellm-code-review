@@ -292,7 +292,10 @@ jobs:
 
   review:
     needs: setup
-    if: needs.setup.outputs.too_large != 'true'
+    # Multi-model legs whose handoff is blocked (fork pull_request, or any dsh
+    # fork run) would spend model tokens on output nobody can post: skip them.
+    # Single-model claude-code fork reviews still run read-only.
+    if: ${{ needs.setup.outputs.too_large != 'true' && !(needs.setup.outputs.mode == 'multi' && needs.setup.outputs.is_fork == 'true' && (needs.setup.outputs.engine == 'dsh' || github.event_name == 'pull_request')) }}
     runs-on: ${{ inputs.runs_on }}
     strategy:
       fail-fast: false
@@ -703,7 +706,7 @@ jobs:
       - name: Package review output
         # A leg the dsh engine skipped (fork PR) has no review by design: skip
         # packaging too, so no "no output" placeholder becomes a fake result.
-        if: ${{ !cancelled() && needs.setup.outputs.mode == 'multi' && needs.setup.outputs.is_fork != 'true' && steps.review_dsh.outputs.skipped != 'true' }}
+        if: ${{ !cancelled() && needs.setup.outputs.mode == 'multi' && !(needs.setup.outputs.is_fork == 'true' && (needs.setup.outputs.engine == 'dsh' || github.event_name == 'pull_request')) && steps.review_dsh.outputs.skipped != 'true' }}
         shell: bash
         run: |
           mkdir -p review-output
@@ -723,7 +726,7 @@ jobs:
       - name: Post review output as PR comment
         # 组织策略：不推 Actions artifact。多模型评审的交接改为带隐藏标记的 PR 评论，
         # summarize job 收集同 run 的标记评论后合并并删除。
-        if: ${{ !cancelled() && needs.setup.outputs.mode == 'multi' && needs.setup.outputs.is_fork != 'true' && steps.review_dsh.outputs.skipped != 'true' }}
+        if: ${{ !cancelled() && needs.setup.outputs.mode == 'multi' && !(needs.setup.outputs.is_fork == 'true' && (needs.setup.outputs.engine == 'dsh' || github.event_name == 'pull_request')) && steps.review_dsh.outputs.skipped != 'true' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -770,10 +773,11 @@ jobs:
 
   summarize:
     needs: [setup, review]
-    # With the dsh engine every leg skips a fork PR, so there is nothing to
-    # merge: skip the job instead of failing on zero artifacts or posting an
-    # "absent model" summary. claude-code keeps its existing behavior.
-    if: ${{ !cancelled() && needs.setup.outputs.too_large != 'true' && needs.setup.outputs.mode == 'multi' && needs.setup.outputs.is_fork != 'true' }}
+    # Skip when the leg handoff cannot post: fork pull_request runs (read-only
+    # token) and dsh fork runs (the engine refuses forks). Otherwise summarize
+    # would fail on zero collected reviews. An issue_comment fork run has a
+    # write token and is still summarized for claude-code.
+    if: ${{ !cancelled() && needs.setup.outputs.too_large != 'true' && needs.setup.outputs.mode == 'multi' && !(needs.setup.outputs.is_fork == 'true' && (needs.setup.outputs.engine == 'dsh' || github.event_name == 'pull_request')) }}
     runs-on: ${{ inputs.runs_on }}
     concurrency:
       group: claude-review-summary-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name }}
