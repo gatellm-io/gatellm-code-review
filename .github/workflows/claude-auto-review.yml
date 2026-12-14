@@ -289,6 +289,8 @@ jobs:
         run: |
           command -v python3 >/dev/null 2>&1 \
             || { echo "::error::python3 is required for the multi-model PR-comment handoff"; exit 1; }
+          command -v gh >/dev/null 2>&1 \
+            || { echo "::error::the GitHub CLI (gh) is required for the multi-model PR-comment handoff"; exit 1; }
 
   review:
     needs: setup
@@ -926,8 +928,9 @@ jobs:
 
       - name: Collect review comments
         # 每个 review 腿把结果写成带 run_id+attempt+slug 标记的 PR 评论；这里取回同 run
-        # 的所有 attempt，由 collector 按 slug 取最高 attempt 拼接，这样「只重跑失败的
-        # leg / 只重跑 summarize」也能拿到上一 attempt 的评论。
+        # 的所有 attempt，由 collector 按 slug 取最高 attempt 拼接。只重跑失败的 leg 可以
+        # 拿到上一 attempt 的评论；但摘要成功发布后分腿评论已被删除，只重跑 summarize
+        # 无法恢复它们（这种重跑会因收集为空而失败）。
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

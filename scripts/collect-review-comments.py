@@ -37,7 +37,15 @@ def collect(lines, out_dir):
         line = line.strip()
         if not line:
             continue
-        body = json.loads(line)["body"]
+        try:
+            body = json.loads(line)["body"]
+        except (json.JSONDecodeError, KeyError, TypeError) as error:
+            print(
+                f"::error::cannot parse a review-comment line: {error}",
+                file=sys.stderr,
+            )
+            invalid += 1
+            continue
         m = MARKER.match(body)
         if not m:
             continue

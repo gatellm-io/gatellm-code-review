@@ -696,6 +696,12 @@ assert_eq "collect: an out-of-range part marker fails" 1 "$?"
 assert_contains "collect: the invalid marker is reported" "$(cat "$tmpdir/out")" \
   "invalid review part marker for model-h"
 
+printf '%s\n' 'not json' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: a non-JSON input line fails" 1 "$?"
+assert_contains "collect: the bad line is reported" "$(cat "$tmpdir/out")" \
+  "cannot parse a review-comment line"
+
 # Round-trip through the real chunker and the real collector. The chunker
 # splits on UTF-8 bytes, so every posted body stays under GitHub's 65536
 # (UTF-8 bytes >= characters) and rejoins byte-for-byte.
@@ -1108,6 +1114,10 @@ if 'sed \'s/^/  /\' "$LOG_DIR/dump-config.txt"' not in run_sh_text or \
 else:
     ok("dsh run.sh: echoed diagnostics are indented")
 
+if "command -v gh >/dev/null 2>&1" not in workflow_text.split("Require python3 for the multi-model handoff")[1][:800]:
+    fail("workflow: the multi-model gate does not require gh")
+else:
+    ok("workflow: the multi-model gate requires gh")
 python3_gate = workflow_text.split("Require python3 for the multi-model handoff")[1][:400]
 if "steps.plan.outputs.too_large != 'true'" not in python3_gate:
     fail("workflow: python3 gate runs even when the PR is skipped as too large")
