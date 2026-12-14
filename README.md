@@ -223,7 +223,7 @@ git push origin v1 --force
 
 The setup job decides the mode based on the parsed `models` count:
 
-- `models` parses to ≥2 → `mode=multi`: matrix parallel review; each leg posts its review as a PR comment carrying a hidden `<!-- gatellm-code-review:multi:<run_id>:<attempt>:<slug>[:<part>/<total>] -->` marker; the `summarize` job collects those bot-authored comments, merges, deduplicates, annotates confidence, posts one summary comment, then deletes the leg comments (only after the summary posted).
+- `models` parses to ≥2 → `mode=multi`: matrix parallel review; each leg posts its review as a PR comment carrying a hidden `<!-- gatellm-code-review:multi:<run_id>:<attempt>:<slug>[:<part>/<total>] -->` marker; the `summarize` job collects those bot-authored comments, merges, deduplicates, annotates confidence, posts one summary comment, then deletes the leg comments (only after the summary posted). Fork PRs skip multi-model review and the summary: the leg handoff needs a write token, which a `pull_request` run from a fork does not have. Leg comments left by a failed or cancelled run are folded by the next run's minimize step; they can linger until then, which is accepted.
 - `models` parses to ≤1 → `mode=single`: single-model review, posts a PR comment directly.
 
 > The composite action is always single-model mode, equivalent to `mode=single`.

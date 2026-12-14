@@ -560,7 +560,7 @@ runs:
             [ -n "$value" ] || continue
             text="${text//"$value"/***}"
           done
-          printf '%s\n' "$text" | tail -n 200 || true
+          printf '%s\n' "$text" | tail -n 200 | sed 's/^/  /' || true
           echo "::endgroup::"
         fi
 

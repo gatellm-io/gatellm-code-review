@@ -976,15 +976,17 @@ for step_name in ("Package review output", "Post review output as PR comment"):
     body = next((b for _, _, n, b in workflow_steps if n == step_name), None)
     if body is None or "steps.review_dsh.outputs.skipped != 'true'" not in body:
         fail(f"workflow: '{step_name}' is not gated on the dsh skip result")
+    elif "needs.setup.outputs.is_fork != 'true'" not in body:
+        fail(f"workflow: '{step_name}' posts with a read-only fork token")
     else:
-        ok(f"workflow: '{step_name}' is skipped when the dsh engine skips a fork PR")
+        ok(f"workflow: '{step_name}' is skipped for a fork PR")
 
 if "is_fork: ${{ steps.plan.outputs.is_fork }}" not in workflow_text:
     fail("workflow: the setup job does not expose is_fork")
-elif "needs.setup.outputs.is_fork == 'true'" not in workflow_text:
+elif "needs.setup.outputs.is_fork != 'true'" not in workflow_text:
     fail("workflow: the summarize job is not gated on the fork status")
 else:
-    ok("workflow: summarize is skipped for a fork PR under dsh")
+    ok("workflow: summarize is skipped for a fork PR")
 
 # The early-return paths must still fill is_fork (issue_comment payloads have no
 # head repo), or a dsh fork PR reaches summarize with zero artifacts.
@@ -1068,10 +1070,10 @@ elif ' -le "$RUN_ID"' in delete_step:
     fail("workflow: sweep also touches older runs that may still be collecting their comments")
 elif "> \"$ids_file\"" not in delete_step or "done < \"$ids_file\"" not in delete_step:
     fail("workflow: comment IDs are not resolved before deleting (pagination can skip IDs)")
-elif "fromdateiso8601" not in delete_step or "21600" not in delete_step:
-    fail("workflow: stale leg comments from failed runs are never swept")
+elif "fromdateiso8601" in delete_step:
+    fail("workflow: a wall-clock sweep can delete a concurrent run's leg comments")
 else:
-    ok("workflow: this run's legs and markers older than six hours are deleted")
+    ok("workflow: only this run's attempts are deleted")
 
 if "steps.review_1.outputs.execution_file" not in workflow_text or \
    "steps.summarize_1.outputs.execution_file" not in workflow_text or \
@@ -1079,8 +1081,10 @@ if "steps.review_1.outputs.execution_file" not in workflow_text or \
     fail("workflow/action: Claude execution logs are not echoed to the job log")
 elif workflow_text.count("ANTHROPIC_SECRET") < 2 or "ANTHROPIC_SECRET" not in action_text:
     fail("workflow/action: echoed Claude logs are not redacted")
+elif workflow_text.count("tail -n 200 | sed 's/^/  /'") < 2 or "tail -n 200 | sed 's/^/  /'" not in action_text:
+    fail("workflow/action: echoed Claude logs are not indented against workflow commands")
 else:
-    ok("workflow/action: execution log tails reach the job log with secrets redacted")
+    ok("workflow/action: execution log tails are redacted and indented")
 
 run_sh_text = open(os.path.join(os.path.dirname(action), "scripts/engines/dsh/run.sh"), encoding="utf-8").read()
 if 'sed \'s/^/  /\' "$LOG_DIR/dump-config.txt"' not in run_sh_text or \
