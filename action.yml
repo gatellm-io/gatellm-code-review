@@ -558,7 +558,7 @@ runs:
         # `|| true` guards the glob lookup: on GitHub Actions HOME is overridden to a
         # temp dir, so ~/.claude/projects/*/ may not exist -> ls exits 2, and under
         # `set -e -o pipefail` the assignment would abort the script before sid's
-        # "unknown" fallback can apply. sid is cosmetic (artifact filename only).
+        # "unknown" fallback can apply. sid is cosmetic (log filename only).
         proj_dir=$(ls -td ~/.claude/projects/*/ 2>/dev/null | head -1 || true)
         sid="unknown"
         if [ -n "$proj_dir" ]; then
@@ -570,23 +570,8 @@ runs:
         echo "Copied execution log to $dst"
         echo "dst=$dst" >> $GITHUB_OUTPUT
 
-    - name: Upload execution log
-      # The Claude log is only useful when something failed; a dsh turn that
-      # succeeds but comes out wrong needs its diagnostics too, so dsh always
-      # uploads (matching the reusable workflow's `if: always()`).
-      if: failure() || steps.engine.outputs.engine == 'dsh'
-      uses: actions/upload-artifact@v7
-      with:
-        name: claude-exec-log
-        path: |
-          /tmp/claude-execution-output-*-${{ github.run_id }}-*.json
-          /tmp/dsh-execution-output-*-${{ github.run_id }}-*
-        retention-days: 1
-        overwrite: true
-        if-no-files-found: ignore
-
     - name: Clean up dsh diagnostics
-      # Runs after the upload: on a reused self-hosted runner the session
+      # Runs after the execution log is copied: on a reused self-hosted runner the session
       # transcript must not accumulate under /tmp between runs. Scoped to this
       # action's own slug so a parallel matrix leg's directory is untouched.
       if: always()

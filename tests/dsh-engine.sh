@@ -826,19 +826,22 @@ DSH_SCOPED_GLOB = "/tmp/dsh-execution-output-*-${{ github.run_id }}-*"
 CLAUDE_SCOPED_GLOB = "/tmp/claude-execution-output-*-${{ github.run_id }}-*.json"
 action_text = "\n".join(read(action))
 workflow_text = "\n".join(read(workflow))
+# org policy: no Actions artifact uploads/downloads. Multi-model review handoff
+# uses hidden-marker PR comments instead (collected by the summarize job).
 for label, text in (("action.yml", action_text), ("workflow", workflow_text)):
-    if DSH_SCOPED_GLOB not in text:
-        fail(f"{label}: the dsh artifact glob is not scoped to ${{ github.run_id }}")
-    else:
-        ok(f"{label}: the dsh artifact glob is scoped to the run")
-    if CLAUDE_SCOPED_GLOB not in text:
-        fail(f"{label}: the claude artifact glob is not scoped to ${{ github.run_id }}")
-    else:
-        ok(f"{label}: the claude artifact glob is scoped to the run")
+    for artifact_action in ("actions/upload-artifact", "actions/download-artifact"):
+        if artifact_action in text:
+            fail(f"{label}: still uses {artifact_action}")
+        else:
+            ok(f"{label}: does not use {artifact_action}")
+if "<!-- gatellm-code-review:multi:" not in workflow_text:
+    fail("workflow: multi-model handoff marker missing")
+else:
+    ok("workflow: multi-model review handoff uses hidden PR-comment markers")
 
 # --- a dsh fork skip must not become a placeholder review ------------------
 workflow_steps = steps(workflow, r"^  [A-Za-z0-9_-]+:$")
-for step_name in ("Package review output", "Upload review artifact"):
+for step_name in ("Package review output", "Post review output as PR comment"):
     body = next((b for _, _, n, b in workflow_steps if n == step_name), None)
     if body is None or "steps.review_dsh.outputs.skipped != 'true'" not in body:
         fail(f"workflow: '{step_name}' is not gated on the dsh skip result")
@@ -884,11 +887,10 @@ for path in (action, workflow):
 
 # The composite action must upload dsh diagnostics on success too, not only on
 # failure, or a review that completes but comes out wrong ships nothing.
-comp_upload = [b for _, _, n, b in steps(action) if n == "Upload execution log"]
-if not comp_upload or "steps.engine.outputs.engine == 'dsh'" not in comp_upload[0]:
-    fail("action.yml: 'Upload execution log' does not upload dsh diagnostics on success")
+if "Upload execution log" in action_text:
+    fail("action.yml: still uploads execution logs as artifacts")
 else:
-    ok("action.yml: dsh diagnostics upload on success as well as failure")
+    ok("action.yml: execution logs stay in the job log (no artifact)")
 
 # The shipped issue_comment examples must carry the author_association guard.
 repo_root = os.path.dirname(action)
