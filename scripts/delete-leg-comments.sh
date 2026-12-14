@@ -33,7 +33,9 @@ if [ "$summary_count" -eq 0 ]; then
     echo "## Summary not confirmed" >> "$GITHUB_STEP_SUMMARY"
     echo "The per-leg review comments were kept because no summary handoff was recorded." >> "$GITHUB_STEP_SUMMARY"
   fi
-  exit 0
+  # Fail the step so a missing summary is visible, not a green run that keeps
+  # accumulating un-deleted leg comments.
+  exit 1
 fi
 
 echo "Deleting leg comments for run ${RUN_ID} (summary posted)"

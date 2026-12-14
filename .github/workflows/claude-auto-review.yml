@@ -599,6 +599,20 @@ jobs:
       # default `github.token`, which can read this public repository; a
       # private copy cannot be fetched. A failure here fails the job — there is
       # no silent fallback.
+      - name: Check workflow-repo checkout context
+        # GHES does not expose job.workflow_repository / job.workflow_sha, and a
+        # private copy cannot be fetched: fail with the reason instead of an
+        # opaque checkout error.
+        shell: bash
+        env:
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [ -z "$WF_REPO" ] || [ -z "$WF_SHA" ]; then
+            echo "::error::job.workflow_repository/job.workflow_sha are unavailable. Multi-model review needs this repository's scripts; GitHub Enterprise Server does not expose these context members, and a private copy cannot be fetched. Use single-model claude-code."
+            exit 1
+          fi
+
       - name: Checkout gatellm-code-review scripts
         if: matrix.engine == 'dsh' || needs.setup.outputs.mode == 'multi'
         uses: actions/checkout@v7
@@ -945,6 +959,20 @@ jobs:
       # Needed by every multi-model run, not only dsh: the collector lives in
       # this repository, not in the caller's checkout. `job.workflow_repository`
       # / `job.workflow_sha` identify the commit that defines this job.
+      - name: Check workflow-repo checkout context
+        # GHES does not expose job.workflow_repository / job.workflow_sha, and a
+        # private copy cannot be fetched: fail with the reason instead of an
+        # opaque checkout error.
+        shell: bash
+        env:
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [ -z "$WF_REPO" ] || [ -z "$WF_SHA" ]; then
+            echo "::error::job.workflow_repository/job.workflow_sha are unavailable. Multi-model review needs this repository's scripts; GitHub Enterprise Server does not expose these context members, and a private copy cannot be fetched. Use single-model claude-code."
+            exit 1
+          fi
+
       - name: Checkout gatellm-code-review scripts
         uses: actions/checkout@v7
         with:

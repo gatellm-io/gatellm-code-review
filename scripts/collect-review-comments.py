@@ -103,6 +103,8 @@ def collect(lines, out_dir):
             )
             invalid += 1
             continue
+        # gh lists issue comments oldest-first, so a retried duplicate part
+        # overwrites the earlier copy: the newest text wins deterministically.
         collected.setdefault(slug, {}).setdefault(attempt, {})[part] = (
             STRIP.sub("", body),
             total,

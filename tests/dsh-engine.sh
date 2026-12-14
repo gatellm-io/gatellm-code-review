@@ -828,11 +828,12 @@ assert_contains "delete: the second leg is deleted" "$(cat "$tmpdir/gh.log")" "c
 # delete the only copy of the reviews.
 : > "$tmpdir/summary-posted-77-2"
 run_delete "signal without comment" env FAKE_SUMMARY=0
-assert_eq "delete: a step-success signal without a comment deletes nothing" 0 \
+assert_eq "delete: a signal without a comment deletes nothing" 0 \
   "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
+assert_eq "delete: a signal without a comment fails visibly" 1 "$(cat "$tmpdir/status")"
 
 run_delete "no summary" env FAKE_SUMMARY=0
-assert_eq "delete: no summary keeps the run green" 0 "$(cat "$tmpdir/status")"
+assert_eq "delete: a missing summary fails visibly" 1 "$(cat "$tmpdir/status")"
 assert_eq "delete: nothing is deleted without a summary" 0 \
   "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
 assert_contains "delete: the missing summary is an error" "$(cat "$tmpdir/out")" \
@@ -1183,6 +1184,8 @@ elif "fromdateiso8601" in delete_script:
     fail("delete: a wall-clock sweep can delete a concurrent run's leg comments")
 elif "summary-posted" in workflow_text:
     fail("workflow: deletion is gated on a signal instead of an observed summary")
+elif workflow_text.count("Check workflow-repo checkout context") < 2:
+    fail("workflow: a missing job.workflow_* context reports an opaque checkout error")
 elif "handoff_blocked: ${{ steps.plan.outputs.handoff_blocked }}" not in workflow_text:
     fail("workflow: the setup job does not expose handoff_blocked")
 elif not all(
