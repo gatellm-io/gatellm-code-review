@@ -1047,6 +1047,23 @@ elif workflow_text.count("github.paginate(") < 2:
 else:
     ok("workflow: minimize leaves current-run legs visible and paginates all comments")
 
+repo_dir = os.path.dirname(action)
+bad_queries = []
+for name in (
+    action,
+    os.path.join(repo_dir, "scripts/prompt/compose.sh"),
+    workflow,
+):
+    for line_no, line in enumerate(read(name), 1):
+        if "--slurp" in line and "--jq" in line:
+            bad_queries.append(f"{name}:{line_no}")
+if bad_queries:
+    fail("prompt context queries combine --slurp with --jq (gh rejects it): " + ", ".join(bad_queries))
+elif workflow_text.count("| jq -r") < 1 or "| jq -r" not in action_text:
+    fail("last-review query does not pipe --slurp output to jq")
+else:
+    ok("prompt context queries are valid for gh (no --slurp with --jq)")
+
 compose_text = open("scripts/prompt/compose.sh").read()
 if 'contains("<!-- gatellm-code-review:multi:") | not' not in workflow_text:
     fail("workflow: last-review query can pick up sibling multi-model leg comments")

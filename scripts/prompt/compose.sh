@@ -42,7 +42,7 @@ REVIEW_MARKER='<!-- gatellm-code-review:dsh -->'
 SUMMARY_MARKER="<!-- gatellm-code-review:summary:${GITHUB_RUN_ID:-unknown} -->"
 
 JQ_LAST_REVIEW='[.[][] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- gatellm-code-review:multi:") | not))] | last | .body'
-JQ_USER_COMMENTS='[.[][] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security")] | .[] | "--- User: \(.user.login) ---\n\(.body)"'
+JQ_USER_COMMENTS='[.[] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security")] | .[] | "--- User: \(.user.login) ---\n\(.body)"'
 
 print_header() {
   printf 'REPO: %s\n' "$REPO"
@@ -53,13 +53,13 @@ print_context_loading() {
   cat <<'EOF'
 Before starting your review, run these commands with the shell to load context:
 
-1. Load your last review comment (to avoid repeating findings and build on previous feedback):
+1. Load your last review comment (to avoid repeating findings and build on previous feedback; requires jq):
 EOF
-  printf "gh api --paginate --slurp repos/%s/issues/%s/comments?per_page=100 --jq '%s'\n\n" "$REPO" "$PR_NUMBER" "$JQ_LAST_REVIEW"
+  printf "gh api --paginate --slurp repos/%s/issues/%s/comments?per_page=100 | jq -r '%s'\n\n" "$REPO" "$PR_NUMBER" "$JQ_LAST_REVIEW"
   cat <<'EOF'
 2. Load all user comments on this PR (to ensure you don't miss user feedback):
 EOF
-  printf "gh api --paginate --slurp repos/%s/issues/%s/comments?per_page=100 --jq '%s'\n\n" "$REPO" "$PR_NUMBER" "$JQ_USER_COMMENTS"
+  printf "gh api --paginate repos/%s/issues/%s/comments?per_page=100 --jq '%s'\n\n" "$REPO" "$PR_NUMBER" "$JQ_USER_COMMENTS"
 }
 
 print_user_request() {

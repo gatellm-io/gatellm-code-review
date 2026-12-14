@@ -650,11 +650,11 @@ jobs:
 
             Before starting your review, run these commands to load context:
 
-            1. Load your last review comment (to avoid repeating findings and build on previous feedback):
-            gh api --paginate --slurp repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100 --jq '[.[][] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- gatellm-code-review:multi:") | not))] | last | .body'
+            1. Load your last review comment (to avoid repeating findings and build on previous feedback; requires jq):
+            gh api --paginate --slurp repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100 | jq -r '[.[][] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- gatellm-code-review:multi:") | not))] | last | .body'
 
             2. Load all user comments on this PR (to ensure you don't miss user feedback):
-            gh api --paginate --slurp repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100 --jq '[.[][] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security")] | .[] | "--- User: \(.user.login) ---\n\(.body)"'
+            gh api --paginate repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100 --jq '.[] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security") | "--- User: \(.user.login) ---\n\(.body)"'
 
             ${{ inputs.user_request != '' && format('User request: {0}\n', inputs.user_request) || '' }}
 
@@ -1263,9 +1263,12 @@ jobs:
           # Resolve the IDs first, then delete: paginating while deleting shifts
           # positions and can skip comments across a page boundary.
           ids_file="$RUNNER_TEMP/leg-comment-ids-${RUN_ID}.txt"
-          gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
+          if ! gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
             --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- gatellm-code-review:multi:${RUN_ID}:\"))) | .id" \
-            > "$ids_file"
+            > "$ids_file"; then
+            echo "::warning::could not list leg comments; leaving them for the next run"
+            exit 0
+          fi
           while IFS= read -r id; do
             [ -n "$id" ] || continue
             gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$id" || true
