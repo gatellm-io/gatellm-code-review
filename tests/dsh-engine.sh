@@ -668,6 +668,18 @@ assert_eq "collect: a re-run leg is accepted" 0 "$?"
 assert_eq "collect: the highest attempt wins without mixing parts" "NEW" \
   "$(cat "$collect_dir/model-e.md")"
 
+# A newer attempt with a gap falls back to an older complete attempt.
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-g:1/2 -->\nOLD-ONE"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-g:2/2 -->\nOLD-TWO"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:2:model-g:1/2 -->\nNEW-ONE"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: an incomplete newer attempt is tolerated" 0 "$?"
+assert_eq "collect: the newest complete attempt is used" "OLD-ONEOLD-TWO" \
+  "$(cat "$collect_dir/model-g.md")"
+assert_contains "collect: the fallback is announced" "$(cat "$tmpdir/out")" \
+  "using complete attempt 1"
+
 # A post interrupted after part 2/3 must fail even though the observed max is 2.
 printf '%s\n' \
   '{"body":"<!-- gatellm-code-review:multi:123:1:model-f:1/3 -->\nFIRST"}' \
@@ -1061,8 +1073,12 @@ if bad_queries:
     fail("prompt context queries combine --slurp with --jq (gh rejects it): " + ", ".join(bad_queries))
 elif workflow_text.count("| jq -r") < 1 or "| jq -r" not in action_text:
     fail("last-review query does not pipe --slurp output to jq")
+elif 'contains("<!-- gatellm-code-review:multi:")' not in action_text:
+    fail("action.yml last-review query can select a multi-model leg comment")
+elif "limit = 60000" not in workflow_text:
+    fail("workflow chunker constant drifted; the test mirrors 60000")
 else:
-    ok("prompt context queries are valid for gh (no --slurp with --jq)")
+    ok("prompt queries are valid and the action excludes leg comments")
 
 compose_text = open("scripts/prompt/compose.sh").read()
 if 'contains("<!-- gatellm-code-review:multi:") | not' not in workflow_text:

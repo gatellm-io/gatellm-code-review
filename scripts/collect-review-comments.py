@@ -51,23 +51,40 @@ def collect(lines, out_dir):
 
     missing = []
     for slug, attempts in collected.items():
-        attempt = max(attempts)
-        entries = attempts[attempt]
-        declared = {t for _, t in entries.values() if t is not None}
-        parts = {p: body for p, (body, _) in entries.items()}
-        # A declared total is authoritative; without one, assume the observed
-        # max. Either way the result must be contiguous from 1.
-        expected = set(range(1, max(declared | {max(parts)}) + 1))
-        absent = sorted(expected - set(parts))
-        if absent:
-            missing.append((slug, attempt, absent))
+        chosen = None
+        gaps = []
+        # Prefer the newest complete attempt; fall back to an older complete
+        # one when a partial re-run left the newest attempt with a gap.
+        for attempt in sorted(attempts, reverse=True):
+            entries = attempts[attempt]
+            declared = {t for _, t in entries.values() if t is not None}
+            parts = {p: body for p, (body, _) in entries.items()}
+            # A declared total is authoritative; without one, assume the
+            # observed max. Either way the result must be contiguous from 1.
+            expected = set(range(1, max(declared | {max(parts)}) + 1))
+            absent = sorted(expected - set(parts))
+            if absent:
+                gaps.append((attempt, absent))
+                continue
+            chosen = (attempt, parts)
+            break
+        if chosen is None:
+            missing.append((slug, gaps[0][0], gaps[0][1]))
             continue
+        attempt, parts = chosen
+        if gaps:
+            skipped = ", ".join(str(g[0]) for g in gaps)
+            print(
+                f"::warning::newer attempt(s) {skipped} for {slug} are "
+                f"incomplete; using complete attempt {attempt}",
+                file=sys.stderr,
+            )
         text = "".join(parts[i] for i in sorted(parts))
         (out / f"{slug}.md").write_text(text, encoding="utf-8")
 
     for slug, attempt, absent in missing:
         print(
-            f"::warning::missing review part(s) for {slug} at attempt "
+            f"::error::missing review part(s) for {slug} at attempt "
             f"{attempt}: {','.join(map(str, absent))}",
             file=sys.stderr,
         )
