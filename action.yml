@@ -524,7 +524,7 @@ runs:
 
           Before starting your review, run these commands to load context:
 
-          1. Load your last review comment (to avoid repeating findings and build on previous feedback; requires jq):
+          1. Load your last review comment (to avoid repeating findings and build on previous feedback):
           gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100&sort=created&direction=desc" --jq '([.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- gatellm-code-review:multi:") | not))] | first | .body) // empty'
 
           2. Load all user comments on this PR (to ensure you don't miss user feedback):

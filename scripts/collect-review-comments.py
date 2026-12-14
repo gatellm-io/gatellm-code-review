@@ -15,6 +15,7 @@ The total is enforced when present, so a post interrupted between parts cannot
 look complete just because the remaining parts were never observed.
 """
 import json
+import os
 import pathlib
 import re
 import sys
@@ -27,9 +28,24 @@ STRIP = re.compile(r"^<!-- gatellm-code-review:multi:[^\n]*-->\n?")
 MAX_PARTS = 1000
 
 
+def planned_slugs():
+    """Slugs the setup job planned, from EXPECTED_MATRIX (None = accept all)."""
+    raw = os.environ.get("EXPECTED_MATRIX")
+    if not raw:
+        return None
+    try:
+        return {entry["slug"] for entry in json.loads(raw)}
+    except (json.JSONDecodeError, KeyError, TypeError) as error:
+        print(f"::error::invalid EXPECTED_MATRIX: {error}", file=sys.stderr)
+        raise SystemExit(1)
+
+
 def collect(lines, out_dir):
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    allowed = planned_slugs()
+    current_attempt = os.environ.get("RUN_ATTEMPT")
+    current_attempt = int(current_attempt) if current_attempt else None
     # slug -> attempt -> part -> (body, declared_total)
     collected = {}
     invalid = 0
@@ -58,6 +74,18 @@ def collect(lines, out_dir):
             continue
         attempt, slug = int(m.group(1)), m.group(2)
         if slug in (".", ".."):
+            continue
+        if allowed is not None and slug not in allowed:
+            print(
+                f"::warning::ignoring review comment for unplanned model '{slug}'",
+                file=sys.stderr,
+            )
+            continue
+        if current_attempt is not None and attempt > current_attempt:
+            print(
+                f"::warning::ignoring review comment for future attempt {attempt}",
+                file=sys.stderr,
+            )
             continue
         part = int(m.group(3) or 1)
         total = int(m.group(4)) if m.group(4) else None

@@ -708,6 +708,19 @@ assert_eq "collect: a non-string body fails" 1 "$?"
 assert_contains "collect: the non-string body is reported" "$(cat "$tmpdir/out")" \
   "non-string body"
 
+collect_dir="$tmpdir/collect-unplanned"
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-z:1/1 -->\nFAKE"}' \
+  | EXPECTED_MATRIX='[{"slug":"model-a"}]' "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: an unplanned slug is ignored" 0 "$?"
+if [ -e "$collect_dir/model-z.md" ]; then
+  bad "collect: an unplanned slug was written"
+else
+  ok "collect: an unplanned slug is not written"
+fi
+assert_contains "collect: the unplanned slug is reported" "$(cat "$tmpdir/out")" \
+  "unplanned model"
+
 # Round-trip through the real chunker and the real collector. The chunker
 # splits on UTF-8 bytes, so every posted body stays under GitHub's 65536
 # (UTF-8 bytes >= characters) and rejoins byte-for-byte.
@@ -779,6 +792,13 @@ EXPECTED_MATRIX='[{"slug":null}]' \
 assert_eq "verify: a malformed matrix fails" 1 "$?"
 assert_contains "verify: the malformed matrix is reported" "$(cat "$tmpdir/out")" \
   "invalid EXPECTED_MATRIX"
+
+: > "$verify_dir/model-extra.md"
+EXPECTED_MATRIX='[{"slug":"m0-a"},{"slug":"m1-b"}]' \
+  "$PY" "$VERIFY" "$verify_dir" > "$tmpdir/out" 2>&1
+assert_eq "verify: an unplanned review file fails" 1 "$?"
+assert_contains "verify: the unplanned file is named" "$(cat "$tmpdir/out")" \
+  "model-extra"
 
 # ==========================================================================
 echo "== GitHub wiring =="

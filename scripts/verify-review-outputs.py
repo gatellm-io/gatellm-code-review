@@ -35,6 +35,18 @@ def main(argv):
             file=sys.stderr,
         )
         return 1
+    if slugs:
+        expected = set(slugs)
+        extra = sorted(
+            path.stem for path in out.glob("*.md") if path.stem not in expected
+        )
+        if extra:
+            print(
+                "::error::unexpected review file(s) for unplanned model leg(s): "
+                + ",".join(extra),
+                file=sys.stderr,
+            )
+            return 1
     return 0
 
 
