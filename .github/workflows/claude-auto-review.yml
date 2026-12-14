@@ -728,12 +728,24 @@ jobs:
           python3 -X utf8 -c 'import pathlib, sys
           src, slug, run_id, run_attempt, base = sys.argv[1:6]
           text = pathlib.Path(src).read_text(encoding="utf-8")
+          # Split by UTF-16 code units, not code points: 60000 leaves ~5.5k
+          # headroom under the documented 65536-character limit even if GitHub
+          # counts UTF-16 units (astral characters weigh 2).
           limit = 60000
-          parts = [text[i:i+limit] for i in range(0, len(text), limit)] or [""]
+          parts, current, used = [], [], 0
+          for ch in text:
+              width = 2 if ord(ch) > 0xFFFF else 1
+              if used + width > limit:
+                  parts.append("".join(current))
+                  current, used = [], 0
+              current.append(ch)
+              used += width
+          parts.append("".join(current))
+          total = len(parts)
           paths = []
           for i, part in enumerate(parts, 1):
               p = pathlib.Path(f"{base}-{i}.md")
-              p.write_text(f"<!-- gatellm-code-review:multi:{run_id}:{run_attempt}:{slug}:{i} -->\n{part}", encoding="utf-8")
+              p.write_text(f"<!-- gatellm-code-review:multi:{run_id}:{run_attempt}:{slug}:{i}/{total} -->\n{part}", encoding="utf-8")
               paths.append(str(p))
           print("\n".join(paths))
           ' "review-output/$SLUG.md" "$SLUG" "$RUN_ID" "$RUN_ATTEMPT" "$RUNNER_TEMP/review-comment-$SLUG" > "$RUNNER_TEMP/review-comment-$SLUG.parts"

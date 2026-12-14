@@ -10,7 +10,9 @@ coalesced per slug by taking the highest attempt seen for that slug, then the
 parts of that attempt are stitched in order. A missing part fails (non-zero) so
 a partial post cannot be silently summarized.
 
-Marker: <!-- gatellm-code-review:multi:<run_id>:<attempt>:<slug>[:<part>] -->
+Marker: <!-- gatellm-code-review:multi:<run_id>:<attempt>:<slug>[:<part>/<total>] -->
+The total is enforced when present, so a post interrupted between parts cannot
+look complete just because the remaining parts were never observed.
 """
 import json
 import pathlib
@@ -19,7 +21,7 @@ import sys
 
 MARKER = re.compile(
     r"<!-- gatellm-code-review:multi:[^:]+:(\d+):"
-    r"([A-Za-z0-9][A-Za-z0-9._-]*)(?::(\d+))? -->"
+    r"([A-Za-z0-9][A-Za-z0-9._-]*)(?::(\d+)(?:/(\d+))?)? -->"
 )
 STRIP = re.compile(r"^<!-- gatellm-code-review:multi:[^\n]*-->\n?")
 
@@ -27,7 +29,7 @@ STRIP = re.compile(r"^<!-- gatellm-code-review:multi:[^\n]*-->\n?")
 def collect(lines, out_dir):
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    # slug -> attempt -> part -> body
+    # slug -> attempt -> part -> (body, declared_total)
     collected = {}
     for line in lines:
         line = line.strip()
@@ -41,15 +43,21 @@ def collect(lines, out_dir):
         if slug in (".", ".."):
             continue
         part = int(m.group(3) or 1)
-        collected.setdefault(slug, {}).setdefault(attempt, {})[part] = STRIP.sub(
-            "", body
+        total = int(m.group(4)) if m.group(4) else None
+        collected.setdefault(slug, {}).setdefault(attempt, {})[part] = (
+            STRIP.sub("", body),
+            total,
         )
 
     missing = []
     for slug, attempts in collected.items():
         attempt = max(attempts)
-        parts = attempts[attempt]
-        expected = set(range(1, max(parts) + 1))
+        entries = attempts[attempt]
+        declared = {t for _, t in entries.values() if t is not None}
+        parts = {p: body for p, (body, _) in entries.items()}
+        # A declared total is authoritative; without one, assume the observed
+        # max. Either way the result must be contiguous from 1.
+        expected = set(range(1, max(declared | {max(parts)}) + 1))
         absent = sorted(expected - set(parts))
         if absent:
             missing.append((slug, attempt, absent))

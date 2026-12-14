@@ -626,8 +626,8 @@ assert_contains "run: the oversized prompt explains the limit" "$(cat "$tmpdir/o
 COLLECT="$ROOT/scripts/collect-review-comments.py"
 collect_dir="$tmpdir/collect-ok"
 printf '%s\n' \
-  '{"body":"<!-- gatellm-code-review:multi:123:1:model-b:2 -->\nSECOND"}' \
-  '{"body":"<!-- gatellm-code-review:multi:123:1:model-b:1 -->\nFIRST"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-b:2/2 -->\nSECOND"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-b:1/2 -->\nFIRST"}' \
   '{"body":"<!-- gatellm-code-review:multi:123:1:model-a -->\nONLY"}' \
   | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
 assert_eq "collect: out-of-order parts are accepted" 0 "$?"
@@ -646,8 +646,8 @@ fi
 
 collect_dir="$tmpdir/collect-gap"
 printf '%s\n' \
-  '{"body":"<!-- gatellm-code-review:multi:123:1:model-c:1 -->\nFIRST"}' \
-  '{"body":"<!-- gatellm-code-review:multi:123:1:model-c:3 -->\nTHIRD"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-c:1/3 -->\nFIRST"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-c:3/3 -->\nTHIRD"}' \
   | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
 assert_eq "collect: a missing middle part fails the step" 1 "$?"
 assert_contains "collect: the gap is reported" "$(cat "$tmpdir/out")" \
@@ -660,26 +660,40 @@ fi
 
 # A re-run reposts a leg at a higher attempt; only that attempt may be used.
 printf '%s\n' \
-  '{"body":"<!-- gatellm-code-review:multi:123:1:model-e:2 -->\nOLD-TWO"}' \
-  '{"body":"<!-- gatellm-code-review:multi:123:1:model-e:1 -->\nOLD-ONE"}' \
-  '{"body":"<!-- gatellm-code-review:multi:123:2:model-e:1 -->\nNEW"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-e:2/2 -->\nOLD-TWO"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-e:1/2 -->\nOLD-ONE"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:2:model-e:1/1 -->\nNEW"}' \
   | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
 assert_eq "collect: a re-run leg is accepted" 0 "$?"
 assert_eq "collect: the highest attempt wins without mixing parts" "NEW" \
   "$(cat "$collect_dir/model-e.md")"
 
+# A post interrupted after part 2/3 must fail even though the observed max is 2.
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-f:1/3 -->\nFIRST"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-f:2/3 -->\nSECOND"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: a declared total that was not reached fails" 1 "$?"
+assert_contains "collect: the unposted tail is reported" "$(cat "$tmpdir/out")" \
+  "missing review part(s) for model-f at attempt 1: 3"
+
 # The collector's input contract: one compact JSON object per line, as emitted
-# by `gh api --jq '.[] | {body}'`. A >60000-char UTF-8 body split at the same
-# boundary the posting step uses must rejoin byte-for-byte.
+# by `gh api --jq '.[] | {body}'`. A >60000-unit UTF-8 body split across the
+# posting boundary must rejoin byte-for-byte from two or more parts.
 roundtrip=$("$PY" - "$COLLECT" "$tmpdir" <<'PY'
 import json, pathlib, subprocess, sys
 collect, tmp = sys.argv[1:3]
-text = ("第一行 ✓ 🚀\n" * 6000) + "tail"
+text = ("第一行 ✓ 🚀\n" * 8000) + "tail"
 limit = 60000
 parts = [text[i:i + limit] for i in range(0, len(text), limit)]
 lines = [
     json.dumps(
-        {"body": f"<!-- gatellm-code-review:multi:999:3:big:{i} -->\n{part}"},
+        {
+            "body": (
+                f"<!-- gatellm-code-review:multi:999:3:big:"
+                f"{i}/{len(parts)} -->\n{part}"
+            )
+        },
         ensure_ascii=False,
     )
     for i, part in enumerate(parts, 1)
@@ -691,7 +705,9 @@ proc = subprocess.run(
     text=True,
     capture_output=True,
 )
-if proc.returncode != 0:
+if len(parts) < 2:
+    print(f"test bug: {len(text)} chars produced one part")
+elif proc.returncode != 0:
     print(f"exit {proc.returncode}: {proc.stderr.strip()}")
 else:
     got = (out / "big.md").read_text(encoding="utf-8")
@@ -968,8 +984,10 @@ if workflow_text.count(author_filter) != 3:
 else:
     ok("workflow: collect/summary/delete only match bot-authored comments")
 
-if "multi:{run_id}:{run_attempt}:{slug}:{i}" not in workflow_text:
-    fail("workflow: posted markers do not carry the run attempt")
+if "multi:{run_id}:{run_attempt}:{slug}:{i}/{total}" not in workflow_text:
+    fail("workflow: posted markers do not carry the attempt and part total")
+elif "ord(ch) > 0xFFFF" not in workflow_text:
+    fail("workflow: chunks are split by code points, not UTF-16 units")
 elif "multi:${RUN_ID}:" not in workflow_text:
     fail("workflow: collection/deletion are not scoped to the run id")
 elif "multi:${RUN_ID}:${RUN_ATTEMPT}:" in workflow_text:
