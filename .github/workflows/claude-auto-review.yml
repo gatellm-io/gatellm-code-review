@@ -945,17 +945,7 @@ jobs:
           fi
           # A leg that never posted a comment would otherwise be omitted from
           # the summary without a trace. Compare against the planned matrix.
-          MISSING=$(EXPECTED_MATRIX="$EXPECTED_MATRIX" python3 -X utf8 -c '
-          import json, os, pathlib
-          matrix = json.loads(os.environ.get("EXPECTED_MATRIX") or "[]")
-          missing = [e["slug"] for e in matrix
-                     if not pathlib.Path("claude-reviews", e["slug"] + ".md").is_file()]
-          print(",".join(missing))
-          ')
-          if [ -n "$MISSING" ]; then
-            echo "::error::no review output collected for expected model leg(s): ${MISSING}"
-            exit 1
-          fi
+          python3 -X utf8 ./.gatellm-code-review/scripts/verify-review-outputs.py ./claude-reviews
           echo "count=$COUNT" >> $GITHUB_OUTPUT
 
       - name: Minimize old Claude comments
@@ -1261,16 +1251,16 @@ jobs:
           echo "Deleting leg comments for run ${RUN_ID} (summary posted)"
           # All attempts of this run: a partial re-run posts some legs at a
           # newer attempt, and they are all superseded by the summary. Also
-          # sweep markers older than an hour: no in-flight run can still be
-          # collecting them, so comments left by failed/cancelled runs do not
-          # accumulate forever. Newer runs keep their comments (their own
-          # concurrency group may still be active).
+          # sweep markers older than 6 hours: that exceeds the maximum job
+          # lifetime (360 min), so no in-flight run can still be collecting
+          # them even when pull_request and issue_comment runs overlap. Newer
+          # runs keep their comments.
           #
           # Resolve the IDs first, then delete: paginating while deleting shifts
           # positions and can skip comments across a page boundary.
           ids_file="$RUNNER_TEMP/leg-comment-ids-${RUN_ID}.txt"
           if ! gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and ((.body | startswith(\"<!-- gatellm-code-review:multi:${RUN_ID}:\")) or ((.body | startswith(\"<!-- gatellm-code-review:multi:\")) and ((.created_at | fromdateiso8601) < (now - 3600))))) | .id" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and ((.body | startswith(\"<!-- gatellm-code-review:multi:${RUN_ID}:\")) or ((.body | startswith(\"<!-- gatellm-code-review:multi:\")) and ((.created_at | fromdateiso8601) < (now - 21600))))) | .id" \
             > "$ids_file"; then
             echo "::warning::could not list leg comments; leaving them for the next run"
             exit 0

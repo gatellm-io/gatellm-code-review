@@ -563,7 +563,7 @@ assert_eq "run: an unscrubbable diagnostics file does not fail the turn" 0 "$sta
 # Pin the per-file branch specifically: the generic "Could not redact
 # credentials" prefix is also printed when the scrubber cannot be built at all.
 assert_contains "run: the per-file redaction failure is announced" \
-  "$(cat "$tmpdir/out")" "removed it from the uploaded diagnostics"
+  "$(cat "$tmpdir/out")" "removed it from the published diagnostics"
 assert_not_contains "run: a per-file failure does not block the whole upload" \
   "$(cat "$tmpdir/out")" "withholding all dsh diagnostics"
 bad_log="/tmp/dsh-execution-output-test-redact-fail-1-attempt1"
@@ -585,7 +585,7 @@ assert_eq "run: an unusable scrubber does not fail the turn" 0 "$status"
 assert_contains "run: a scrubber-build failure is announced" \
   "$(cat "$tmpdir/out")" "failed to escape a scrubber pattern"
 assert_not_contains "run: a scrubber-build failure is not reported as per-file" \
-  "$(cat "$tmpdir/out")" "removed it from the uploaded diagnostics"
+  "$(cat "$tmpdir/out")" "removed it from the published diagnostics"
 nopattern_log="/tmp/dsh-execution-output-test-redact-nopattern-1-attempt1"
 if [ -e "$nopattern_log/stderr.log" ] || [ -e "$nopattern_log/dump-config.txt" ] || [ -e "$nopattern_log/final.md" ]; then
   bad "run: a scrubber-build failure must not publish any diagnostics"
@@ -740,6 +740,20 @@ else:
 PY
 )
 assert_eq "chunk+collect: a large UTF-8 review round-trips" "ok" "$roundtrip"
+
+# The summarize job's expected-leg check must fail when a leg posted nothing.
+VERIFY="$ROOT/scripts/verify-review-outputs.py"
+verify_dir="$tmpdir/verify"
+mkdir -p "$verify_dir"
+: > "$verify_dir/m0-a.md"
+EXPECTED_MATRIX='[{"slug":"m0-a"},{"slug":"m1-b"}]' \
+  "$PY" "$VERIFY" "$verify_dir" > "$tmpdir/out" 2>&1
+assert_eq "verify: a missing model leg fails" 1 "$?"
+assert_contains "verify: the missing leg is named" "$(cat "$tmpdir/out")" "m1-b"
+: > "$verify_dir/m1-b.md"
+EXPECTED_MATRIX='[{"slug":"m0-a"},{"slug":"m1-b"}]' \
+  "$PY" "$VERIFY" "$verify_dir" > "$tmpdir/out" 2>&1
+assert_eq "verify: all planned legs pass" 0 "$?"
 
 # ==========================================================================
 echo "== GitHub wiring =="
@@ -1054,10 +1068,10 @@ elif ' -le "$RUN_ID"' in delete_step:
     fail("workflow: sweep also touches older runs that may still be collecting their comments")
 elif "> \"$ids_file\"" not in delete_step or "done < \"$ids_file\"" not in delete_step:
     fail("workflow: comment IDs are not resolved before deleting (pagination can skip IDs)")
-elif "fromdateiso8601" not in delete_step or "3600" not in delete_step:
+elif "fromdateiso8601" not in delete_step or "21600" not in delete_step:
     fail("workflow: stale leg comments from failed runs are never swept")
 else:
-    ok("workflow: this run's legs and markers older than an hour are deleted")
+    ok("workflow: this run's legs and markers older than six hours are deleted")
 
 if "steps.review_1.outputs.execution_file" not in workflow_text or \
    "steps.summarize_1.outputs.execution_file" not in workflow_text or \
@@ -1068,7 +1082,7 @@ else:
 
 if '<!-- gatellm-code-review:summary:${{ github.run_id }} -->' not in workflow_text:
     fail("workflow: summarize prompt does not ask for the summary marker")
-elif 'gatellm-code-review:summary:' not in open("scripts/prompt/compose.sh").read():
+elif 'gatellm-code-review:summary:' not in open(os.path.join(os.path.dirname(action), "scripts/prompt/compose.sh"), encoding="utf-8").read():
     fail("scripts/prompt/compose.sh: dsh summarize prompt lacks the summary marker")
 else:
     ok("workflow/prompt: both summarize engines emit the summary marker")
@@ -1099,7 +1113,7 @@ elif 'contains("<!-- gatellm-code-review:multi:")' not in action_text:
 else:
     ok("prompt queries are valid and the action excludes leg comments")
 
-compose_text = open("scripts/prompt/compose.sh").read()
+compose_text = open(os.path.join(os.path.dirname(action), "scripts/prompt/compose.sh"), encoding="utf-8").read()
 if 'contains("<!-- gatellm-code-review:multi:") | not' not in workflow_text:
     fail("workflow: last-review query can pick up sibling multi-model leg comments")
 elif 'contains("<!-- gatellm-code-review:multi:") | not' not in compose_text:
@@ -1136,7 +1150,7 @@ else:
     ok("workflow: collection uses the workflow repository's collector")
 
 verify_step = next((b for _, _, n, b in steps(workflow, r"^  [A-Za-z0-9_-]+:$") if n == "Verify review outputs"), "")
-if "needs.setup.outputs.matrix" not in verify_step or "EXPECTED_MATRIX" not in verify_step:
+if "needs.setup.outputs.matrix" not in verify_step or "verify-review-outputs.py" not in verify_step:
     fail("workflow: verify does not fail when an expected model leg is missing")
 else:
     ok("workflow: verify fails when an expected model leg posted nothing")
