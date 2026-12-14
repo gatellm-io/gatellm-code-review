@@ -16,18 +16,29 @@ command -v gh >/dev/null || {
   exit 1
 }
 
-summary_marker="<!-- gatellm-code-review:summary:${RUN_ID}:${RUN_ATTEMPT} -->"
-# A transient API failure here must not fail the job after the summary already
-# posted: keep the leg comments and let the next run clean up.
-if ! summary_count=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
-  --jq ".[] | select(.user.login == \"github-actions[bot]\" and ((.body | sub(\"^\\\\s+\"; \"\")) | startswith(\"${summary_marker}\"))) | .id" \
-  | wc -l | tr -d ' '); then
-  echo "::warning::could not verify the summary marker; keeping per-leg review comments"
-  exit 0
-fi
-if [ "$summary_count" -eq 0 ]; then
-  echo "::warning::no summary marker found for run ${RUN_ID}; keeping per-leg review comments"
-  exit 0
+# The summarize job records this file when it reports success: a deterministic
+# signal that does not depend on the model emitting its marker correctly.
+signal="${RUNNER_TEMP:-/tmp}/summary-posted-${RUN_ID}-${RUN_ATTEMPT}"
+if [ -f "$signal" ]; then
+  echo "Summary handoff confirmed by the summarize job"
+else
+  summary_marker="<!-- gatellm-code-review:summary:${RUN_ID}:${RUN_ATTEMPT} -->"
+  # A transient API failure here must not fail the job after the summary
+  # already posted: keep the leg comments and let the next run clean up.
+  if ! summary_count=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
+    --jq ".[] | select(.user.login == \"github-actions[bot]\" and ((.body | sub(\"^\\\\s+\"; \"\")) | startswith(\"${summary_marker}\"))) | .id" \
+    | wc -l | tr -d ' '); then
+    echo "::error::could not verify the summary marker; keeping per-leg review comments"
+    exit 0
+  fi
+  if [ "$summary_count" -eq 0 ]; then
+    echo "::error::no summary could be confirmed for run ${RUN_ID}; keeping per-leg review comments"
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+      echo "## Summary not confirmed" >> "$GITHUB_STEP_SUMMARY"
+      echo "The per-leg review comments were kept because no summary handoff was recorded." >> "$GITHUB_STEP_SUMMARY"
+    fi
+    exit 0
+  fi
 fi
 
 echo "Deleting leg comments for run ${RUN_ID} (summary posted)"

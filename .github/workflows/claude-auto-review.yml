@@ -155,6 +155,7 @@ jobs:
       summary_model: ${{ steps.plan.outputs.summary_model }}
       engine: ${{ steps.plan.outputs.engine }}
       is_fork: ${{ steps.plan.outputs.is_fork }}
+      handoff_blocked: ${{ steps.plan.outputs.handoff_blocked }}
     steps:
       - name: Resolve model matrix & check PR size
         id: plan
@@ -216,11 +217,20 @@ jobs:
             // that fetches the PR anyway.
             const baseFullName = `${context.repo.owner}/${context.repo.repo}`;
             const forkOf = (head) => String(!head?.repo || head.repo.full_name !== baseFullName);
+            // One predicate drives the setup gate, review matrix, posting and
+            // summarize: a fork handoff is blocked on pull_request runs
+            // (read-only token) and for the dsh engine on any fork.
+            core.setOutput('handoff_blocked', 'false');
+            const emitHandoffBlocked = (isFork) => {
+              const blocked = isFork && (engine === 'dsh' || context.eventName === 'pull_request');
+              core.setOutput('handoff_blocked', String(blocked));
+            };
             const payloadPr = context.payload.pull_request;
             if (payloadPr) {
               // A null head repo means the fork was deleted: treat it as a fork.
               const isFork = forkOf(payloadPr.head);
               core.setOutput('is_fork', String(isFork));
+              emitHandoffBlocked(isFork);
               core.info(`PR head repo: ${payloadPr.head?.repo?.full_name ?? '(deleted)'}; is_fork=${isFork}`);
             }
 
@@ -241,6 +251,7 @@ jobs:
                 const pr = await fetchPr();
                 const isFork = forkOf(pr.head);
                 core.setOutput('is_fork', String(isFork));
+                emitHandoffBlocked(isFork);
                 core.info(`PR head repo: ${pr.head?.repo?.full_name ?? '(deleted)'}; is_fork=${isFork}`);
               } catch (error) {
                 core.info(`Could not resolve the PR's head repository (${error.message}); leaving is_fork unset.`);
@@ -284,7 +295,7 @@ jobs:
       - name: Require python3 for the multi-model handoff
         # The comment handoff uses python3 for collection and truncation; fail
         # before fanning out instead of in every review leg.
-        if: steps.plan.outputs.mode == 'multi' && steps.plan.outputs.too_large != 'true' && !(steps.plan.outputs.is_fork == 'true' && (steps.plan.outputs.engine == 'dsh' || github.event_name == 'pull_request'))
+        if: steps.plan.outputs.mode == 'multi' && steps.plan.outputs.too_large != 'true' && !(steps.plan.outputs.handoff_blocked == 'true')
         shell: bash
         run: |
           command -v python3 >/dev/null 2>&1 \
@@ -295,7 +306,7 @@ jobs:
       - name: Explain skipped multi-model review on forks
         # Fork handoffs are blocked (read-only pull_request token, or dsh
         # refusing forks); say so instead of silently producing no review.
-        if: steps.plan.outputs.mode == 'multi' && steps.plan.outputs.is_fork == 'true' && (steps.plan.outputs.engine == 'dsh' || github.event_name == 'pull_request')
+        if: steps.plan.outputs.mode == 'multi' && steps.plan.outputs.handoff_blocked == 'true'
         shell: bash
         run: |
           echo "::notice::Multi-model review is skipped for this fork PR: the leg handoff needs a write token, or the dsh engine refuses forks. Select the single-model claude-code path if a review is required."
@@ -305,7 +316,7 @@ jobs:
     # Multi-model legs whose handoff is blocked (fork pull_request, or any dsh
     # fork run) would spend model tokens on output nobody can post: skip them.
     # Single-model claude-code fork reviews still run read-only.
-    if: ${{ needs.setup.outputs.too_large != 'true' && !(needs.setup.outputs.mode == 'multi' && needs.setup.outputs.is_fork == 'true' && (needs.setup.outputs.engine == 'dsh' || github.event_name == 'pull_request')) }}
+    if: ${{ needs.setup.outputs.too_large != 'true' && !(needs.setup.outputs.mode == 'multi' && needs.setup.outputs.handoff_blocked == 'true') }}
     runs-on: ${{ inputs.runs_on }}
     strategy:
       fail-fast: false
@@ -718,7 +729,7 @@ jobs:
       - name: Package review output
         # A leg the dsh engine skipped (fork PR) has no review by design: skip
         # packaging too, so no "no output" placeholder becomes a fake result.
-        if: ${{ !cancelled() && needs.setup.outputs.mode == 'multi' && !(needs.setup.outputs.is_fork == 'true' && (needs.setup.outputs.engine == 'dsh' || github.event_name == 'pull_request')) && steps.review_dsh.outputs.skipped != 'true' }}
+        if: ${{ !cancelled() && needs.setup.outputs.mode == 'multi' && needs.setup.outputs.handoff_blocked != 'true' && steps.review_dsh.outputs.skipped != 'true' }}
         shell: bash
         run: |
           mkdir -p review-output
@@ -738,7 +749,7 @@ jobs:
       - name: Post review output as PR comment
         # 组织策略：不推 Actions artifact。多模型评审的交接改为带隐藏标记的 PR 评论，
         # summarize job 收集同 run 的标记评论后合并并删除。
-        if: ${{ !cancelled() && needs.setup.outputs.mode == 'multi' && !(needs.setup.outputs.is_fork == 'true' && (needs.setup.outputs.engine == 'dsh' || github.event_name == 'pull_request')) && steps.review_dsh.outputs.skipped != 'true' }}
+        if: ${{ !cancelled() && needs.setup.outputs.mode == 'multi' && needs.setup.outputs.handoff_blocked != 'true' && steps.review_dsh.outputs.skipped != 'true' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -808,7 +819,7 @@ jobs:
     # token) and dsh fork runs (the engine refuses forks). Otherwise summarize
     # would fail on zero collected reviews. An issue_comment fork run has a
     # write token and is still summarized for claude-code.
-    if: ${{ !cancelled() && needs.setup.outputs.too_large != 'true' && needs.setup.outputs.mode == 'multi' && !(needs.setup.outputs.is_fork == 'true' && (needs.setup.outputs.engine == 'dsh' || github.event_name == 'pull_request')) }}
+    if: ${{ !cancelled() && needs.setup.outputs.too_large != 'true' && needs.setup.outputs.mode == 'multi' && needs.setup.outputs.handoff_blocked != 'true' }}
     runs-on: ${{ inputs.runs_on }}
     concurrency:
       group: claude-review-summary-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name }}
@@ -986,11 +997,11 @@ jobs:
           echo "Collected $COUNT review file(s):"
           ls -la ./claude-reviews/ || true
           if [ "$COUNT" -eq 0 ]; then
-            # For the dsh engine this is also what a fork PR looks like when the
-            # setup job could not resolve the fork status (e.g. an issue_comment
-            # rerun whose API lookup failed): every leg skipped on purpose, so
-            # say that instead of leaving a bare "no output" failure.
-            echo "::error::All review jobs produced no output; skipping summary comment. If this is a fork PR reviewed by the dsh engine, the review legs skip by design and this failure is expected."
+            # Reachable causes: a leg failed before posting, a part post
+            # exhausted its retries, or only the summarize job was re-run after
+            # a successful summary already deleted the leg comments. Blocked
+            # fork handoffs skip this job before it starts.
+            echo "::error::All review jobs produced no output; skipping summary comment. A leg failed before posting, a part post exhausted its retries, or this is a summarize-only re-run after the leg comments were deleted."
             exit 1
           fi
           # A leg that never posted a comment would otherwise be omitted from
@@ -1280,6 +1291,13 @@ jobs:
             printf '%s\n' "$text" | sed 's/^/  /' || true
             echo "::endgroup::"
           fi
+
+      - name: Record successful summary handoff
+        # Deterministic signal for the delete step: it does not depend on the
+        # model placing its hidden marker on the first line.
+        if: ${{ !cancelled() && (steps.summarize_1.outcome == 'success' || steps.summary_dsh.outcome == 'success') }}
+        shell: bash
+        run: touch "$RUNNER_TEMP/summary-posted-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
       - name: Delete per-leg review comments
         # Only after the merged summary actually posted: the leg comments are the

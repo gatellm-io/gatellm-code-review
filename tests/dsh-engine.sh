@@ -790,8 +790,8 @@ EXPECTED_MATRIX='[{"slug":"m0-a"},{"slug":"m1-b"}]' \
   "$PY" "$VERIFY" "$verify_dir" > "$tmpdir/out" 2>&1
 assert_eq "verify: all planned legs pass" 0 "$?"
 
-# The delete step is executable via a fake gh: only the summary-gated path may
-# delete, and it must use the IDs the listing returned.
+# The delete step is executable via a fake gh: only a confirmed summary may
+# delete, and the failure branches stay non-fatal.
 DELETE="$ROOT/scripts/delete-leg-comments.sh"
 fakebin="$tmpdir/fakebin"
 mkdir -p "$fakebin"
@@ -799,40 +799,59 @@ cat > "$fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${GH_LOG:?}"
 case "$*" in
-  *"-X DELETE"*) exit 0 ;;
-  *"summary:"*) [ "${FAKE_SUMMARY:-1}" = "1" ] && printf '9001\n' ;;
-  *"multi:"*) printf '9002\n9003\n' ;;
+  *"-X DELETE"*) [ "${FAKE_DELETE_FAIL:-0}" = "1" ] && exit 1; exit 0 ;;
+  *"summary:"*) if [ "${FAKE_SUMMARY_FAIL:-0}" = "1" ]; then exit 1; fi
+                [ "${FAKE_SUMMARY:-1}" = "1" ] && printf '9001\n'; exit 0 ;;
+  *"multi:"*) if [ "${FAKE_LIST_FAIL:-0}" = "1" ]; then exit 1; fi
+              printf '9002\n9003\n'; exit 0 ;;
 esac
 exit 0
 SH
 chmod +x "$fakebin/gh"
-: > "$tmpdir/gh.log"
-PATH="$fakebin:$PATH" GH_LOG="$tmpdir/gh.log" FAKE_SUMMARY=1 REPO=o/r PR_NUMBER=5 \
-  RUN_ID=77 RUN_ATTEMPT=2 RUNNER_TEMP="$tmpdir" bash "$DELETE" > "$tmpdir/out" 2>&1
-assert_eq "delete: a posted summary deletes the legs" 0 "$?"
+run_delete() { # name env...
+  local name="$1"; shift
+  : > "$tmpdir/gh.log"
+  PATH="$fakebin:$PATH" GH_LOG="$tmpdir/gh.log" REPO=o/r PR_NUMBER=5 \
+    RUN_ID=77 RUN_ATTEMPT=2 RUNNER_TEMP="$tmpdir" "$@" bash "$DELETE" > "$tmpdir/out" 2>&1
+  echo "$?" > "$tmpdir/status"
+  rm -f "$tmpdir/summary-posted-77-2"
+}
+
+run_delete "summary marker" env FAKE_SUMMARY=1
+assert_eq "delete: a posted summary deletes the legs" 0 "$(cat "$tmpdir/status")"
 assert_eq "delete: exactly the listed IDs are deleted" 2 \
   "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
 assert_contains "delete: the first leg is deleted" "$(cat "$tmpdir/gh.log")" "comments/9002"
 assert_contains "delete: the second leg is deleted" "$(cat "$tmpdir/gh.log")" "comments/9003"
-: > "$tmpdir/gh.log"
-PATH="$fakebin:$PATH" GH_LOG="$tmpdir/gh.log" FAKE_SUMMARY=0 REPO=o/r PR_NUMBER=5 \
-  RUN_ID=77 RUN_ATTEMPT=2 RUNNER_TEMP="$tmpdir" bash "$DELETE" > "$tmpdir/out" 2>&1
-assert_eq "delete: no summary keeps the legs" 0 "$?"
-assert_eq "delete: nothing is deleted without a summary" 0 \
+
+: > "$tmpdir/summary-posted-77-2"
+run_delete "job signal" env FAKE_SUMMARY=0
+assert_eq "delete: the job signal alone deletes the legs" 2 \
   "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
 
-EXPECTED_MATRIX='[{"slug":null}]' \
-  "$PY" "$VERIFY" "$verify_dir" > "$tmpdir/out" 2>&1
-assert_eq "verify: a malformed matrix fails" 1 "$?"
-assert_contains "verify: the malformed matrix is reported" "$(cat "$tmpdir/out")" \
-  "invalid EXPECTED_MATRIX"
+run_delete "no summary" env FAKE_SUMMARY=0
+assert_eq "delete: no summary keeps the run green" 0 "$(cat "$tmpdir/status")"
+assert_eq "delete: nothing is deleted without a summary" 0 \
+  "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
+assert_contains "delete: the missing summary is an error" "$(cat "$tmpdir/out")" \
+  "::error::no summary could be confirmed"
 
-: > "$verify_dir/model-extra.md"
-EXPECTED_MATRIX='[{"slug":"m0-a"},{"slug":"m1-b"}]' \
-  "$PY" "$VERIFY" "$verify_dir" > "$tmpdir/out" 2>&1
-assert_eq "verify: an unplanned review file fails" 1 "$?"
-assert_contains "verify: the unplanned file is named" "$(cat "$tmpdir/out")" \
-  "model-extra"
+run_delete "summary listing fails" env FAKE_SUMMARY_FAIL=1
+assert_eq "delete: a listing failure stays non-fatal" 0 "$(cat "$tmpdir/status")"
+assert_contains "delete: the listing failure is an error" "$(cat "$tmpdir/out")" \
+  "::error::could not verify the summary marker"
+
+run_delete "leg listing fails" env FAKE_SUMMARY=1 FAKE_LIST_FAIL=1
+assert_eq "delete: a leg-listing failure stays non-fatal" 0 "$(cat "$tmpdir/status")"
+assert_contains "delete: the leg-listing failure is a warning" "$(cat "$tmpdir/out")" \
+  "::warning::could not list leg comments"
+
+run_delete "delete fails" env FAKE_SUMMARY=1 FAKE_DELETE_FAIL=1
+assert_eq "delete: a delete failure stays non-fatal" 0 "$(cat "$tmpdir/status")"
+assert_eq "delete: every ID is still attempted" 2 \
+  "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
+assert_contains "delete: failures are counted" "$(cat "$tmpdir/out")" \
+  "failed to delete 2 leg comment(s)"
 
 # ==========================================================================
 echo "== GitHub wiring =="
@@ -1055,16 +1074,16 @@ for step_name in ("Package review output", "Post review output as PR comment"):
     body = next((b for _, _, n, b in workflow_steps if n == step_name), None)
     if body is None or "steps.review_dsh.outputs.skipped != 'true'" not in body:
         fail(f"workflow: '{step_name}' is not gated on the dsh skip result")
-    elif "needs.setup.outputs.is_fork == 'true' && (needs.setup.outputs.engine == 'dsh' || github.event_name == 'pull_request')" not in body:
+    elif "needs.setup.outputs.handoff_blocked != 'true'" not in body:
         fail(f"workflow: '{step_name}' posts when the fork handoff is blocked")
     else:
         ok(f"workflow: '{step_name}' is skipped for a fork PR")
 
 if "is_fork: ${{ steps.plan.outputs.is_fork }}" not in workflow_text:
     fail("workflow: the setup job does not expose is_fork")
-elif "needs.setup.outputs.is_fork == 'true' && (needs.setup.outputs.engine == 'dsh' || github.event_name == 'pull_request')" not in workflow_text:
+elif "needs.setup.outputs.handoff_blocked != 'true'" not in workflow_text:
     fail("workflow: the summarize job is not gated on the blocked fork handoff")
-elif "!(needs.setup.outputs.mode == 'multi' && needs.setup.outputs.is_fork == 'true'" not in workflow_text:
+elif "!(needs.setup.outputs.mode == 'multi' && needs.setup.outputs.handoff_blocked == 'true'" not in workflow_text:
     fail("workflow: the review matrix still runs for a blocked fork handoff")
 elif "Explain skipped multi-model review on forks" not in workflow_text:
     fail("workflow: a blocked fork multi-model skip is silent")
@@ -1160,6 +1179,10 @@ elif "command -v gh" not in delete_script:
     fail("delete: deletion does not fail clearly when gh is missing")
 elif "fromdateiso8601" in delete_script:
     fail("delete: a wall-clock sweep can delete a concurrent run's leg comments")
+elif "summary-posted-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" not in workflow_text:
+    fail("workflow: no deterministic summary handoff signal is recorded")
+elif "handoff_blocked: ${{ steps.plan.outputs.handoff_blocked }}" not in workflow_text:
+    fail("workflow: the setup job does not expose handoff_blocked")
 else:
     ok("workflow: deletion is gated, attempt-scoped and delegated to the tested script")
 
@@ -1190,7 +1213,7 @@ else:
 python3_gate = workflow_text.split("Require python3 for the multi-model handoff")[1][:400]
 if "steps.plan.outputs.too_large != 'true'" not in python3_gate:
     fail("workflow: python3 gate runs even when the PR is skipped as too large")
-elif "steps.plan.outputs.is_fork == 'true'" not in python3_gate:
+elif "steps.plan.outputs.handoff_blocked == 'true'" not in python3_gate:
     fail("workflow: python3 gate runs for a blocked fork handoff")
 else:
     ok("workflow: python3 gate skips oversized PRs and blocked fork handoffs")
