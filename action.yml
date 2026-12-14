@@ -556,7 +556,7 @@ runs:
         if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
           echo "::group::Claude execution log (last 200 lines; literal secrets redacted)"
           # Literal values only; encoded forms are not detected.
-          text="$(tail -n 200 "$EXEC_FILE")"
+          text="$(tail -n 200 "$EXEC_FILE" 2>/dev/null || true)"
           for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
             [ -n "$value" ] || continue
             text="${text//"$value"/***}"

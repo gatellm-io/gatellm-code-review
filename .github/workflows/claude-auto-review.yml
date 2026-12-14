@@ -696,7 +696,7 @@ jobs:
             echo "::group::Claude execution log (last 200 lines; literal secrets redacted)"
             # Only the literal API key and token are replaced; encoded or
             # transformed forms are not detected (unlike the dsh scrubber).
-            text="$(tail -n 200 "$EXEC_FILE")"
+            text="$(tail -n 200 "$EXEC_FILE" 2>/dev/null || true)"
             for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
               [ -n "$value" ] || continue
               text="${text//"$value"/***}"
@@ -736,23 +736,35 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           SLUG: ${{ matrix.slug }}
+          ANTHROPIC_SECRET: ${{ env.ANTHROPIC_API_KEY }}
+          GITHUB_SECRET: ${{ github.token }}
         run: |
           set -euo pipefail
           command -v python3 >/dev/null || {
             echo "::error::python3 is required for the multi-model handoff (chunked PR comments)"
             exit 1
           }
+          # The review is model output influenced by PR content. Redact the
+          # literal credentials before the body reaches the job log or a
+          # publicly visible PR comment, then echo/post only the redacted file.
+          REDACTED="$RUNNER_TEMP/review-redacted-$SLUG.md"
+          text="$(cat "review-output/$SLUG.md")"
+          for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
+            [ -n "$value" ] || continue
+            text="${text//"$value"/***}"
+          done
+          printf '%s\n' "$text" > "$REDACTED"
           echo "::group::Full review output ($SLUG)"
-          # The review is model output influenced by PR content; indent it so a
-          # line starting with `::` cannot be parsed as a workflow command.
-          sed 's/^/  /' "review-output/$SLUG.md"
+          # Indent it so a line starting with `::` cannot be parsed as a
+          # workflow command.
+          sed 's/^/  /' "$REDACTED"
           echo "::endgroup::"
           # GitHub caps comments at 65536 characters. Post the full review in
           # marker-tagged parts (collection stitches them back) so the
           # summarizer never sees a truncated review. The script splits on
           # UTF-8 byte boundaries and records the part total in each marker.
           python3 -X utf8 ./.gatellm-code-review/scripts/chunk-review-comment.py \
-            "review-output/$SLUG.md" "$SLUG" "$RUN_ID" "$RUN_ATTEMPT" "$RUNNER_TEMP/review-comment-$SLUG" \
+            "$REDACTED" "$SLUG" "$RUN_ID" "$RUN_ATTEMPT" "$RUNNER_TEMP/review-comment-$SLUG" \
             > "$RUNNER_TEMP/review-comment-$SLUG.parts"
           while IFS= read -r body_file; do
             [ -n "$body_file" ] || continue
@@ -1235,7 +1247,7 @@ jobs:
             echo "::group::Claude summarize log (last 200 lines; literal secrets redacted)"
             # Only the literal API key and token are replaced; encoded or
             # transformed forms are not detected (unlike the dsh scrubber).
-            text="$(tail -n 200 "$EXEC_FILE")"
+            text="$(tail -n 200 "$EXEC_FILE" 2>/dev/null || true)"
             for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
               [ -n "$value" ] || continue
               text="${text//"$value"/***}"
@@ -1287,10 +1299,16 @@ jobs:
             echo "::warning::could not list leg comments; leaving them for the next run"
             exit 0
           fi
+          delete_failed=0
           while IFS= read -r id; do
             [ -n "$id" ] || continue
-            gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$id" || true
+            if ! gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$id"; then
+              delete_failed=$((delete_failed + 1))
+            fi
           done < "$ids_file"
+          if [ "$delete_failed" -gt 0 ]; then
+            echo "::warning::failed to delete ${delete_failed} leg comment(s); the summary is retained and the next run's minimize step will fold them"
+          fi
 
       - name: Clean up dsh diagnostics (summarize)
         # The summarize leg's slug is `summary`.

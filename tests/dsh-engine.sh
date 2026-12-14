@@ -1072,6 +1072,8 @@ elif ' -le "$RUN_ID"' in delete_step:
     fail("workflow: sweep also touches older runs that may still be collecting their comments")
 elif "> \"$ids_file\"" not in delete_step or "done < \"$ids_file\"" not in delete_step:
     fail("workflow: comment IDs are not resolved before deleting (pagination can skip IDs)")
+elif "delete_failed" not in delete_step:
+    fail("workflow: failed comment deletions are silent")
 elif "fromdateiso8601" in delete_step:
     fail("workflow: a wall-clock sweep can delete a concurrent run's leg comments")
 else:
@@ -1083,8 +1085,8 @@ if "steps.review_1.outputs.execution_file" not in workflow_text or \
     fail("workflow/action: Claude execution logs are not echoed to the job log")
 elif workflow_text.count("ANTHROPIC_SECRET") < 2 or "ANTHROPIC_SECRET" not in action_text:
     fail("workflow/action: echoed Claude logs are not redacted")
-elif workflow_text.count('text="$(tail -n 200 "$EXEC_FILE")"') < 2 or 'text="$(tail -n 200 "$EXEC_FILE")"' not in action_text:
-    fail("workflow/action: the echoed log is read in full before tailing")
+elif workflow_text.count('text="$(tail -n 200 "$EXEC_FILE" 2>/dev/null || true)"') < 2 or 'text="$(tail -n 200 "$EXEC_FILE" 2>/dev/null || true)"' not in action_text:
+    fail("workflow/action: the echoed log tail is not bounded or is fatal on read errors")
 elif workflow_text.count("| sed 's/^/  /'") < 2 or "| sed 's/^/  /'" not in action_text:
     fail("workflow/action: echoed Claude logs are not indented against workflow commands")
 else:
@@ -1180,10 +1182,12 @@ if "needs.setup.outputs.matrix" not in verify_step or "verify-review-outputs.py"
 else:
     ok("workflow: verify fails when an expected model leg posted nothing")
 
-if "sed 's/^/  /' \"review-output/$SLUG.md\"" not in post_step:
+if 'sed \'s/^/  /\' "$REDACTED"' not in post_step:
     fail("workflow: raw model output is echoed into the log as workflow-command input")
+elif 'ANTHROPIC_SECRET' not in post_step or 'review-redacted-$SLUG.md' not in post_step:
+    fail("workflow: the posted review body is not redacted before echo/posting")
 else:
-    ok("workflow: echoed review output is indented, not executed as commands")
+    ok("workflow: review output is redacted, then indented for echo/posting")
 
 if "Relocate execution log" in workflow_text or "Relocate execution log" in action_text:
     fail("workflow/action: dead execution-log relocation step still present")
