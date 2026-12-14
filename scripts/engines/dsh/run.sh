@@ -381,6 +381,26 @@ publish_diagnostics "$RAW_DIR" "$LOG_DIR"
 if [ -f "$LOG_DIR/stderr.log" ]; then
   cat "$LOG_DIR/stderr.log" >&2 || true
 fi
+# The cleanup step deletes the diagnostics directory, so echo the remaining
+# redacted evidence that answers "the turn succeeded but the review is wrong":
+# the dumped config and a bounded tail of each session transcript.
+if [ -f "$LOG_DIR/dump-config.txt" ]; then
+  {
+    echo "::group::dsh dumped config (redacted)"
+    cat "$LOG_DIR/dump-config.txt" || true
+    echo "::endgroup::"
+  }
+fi
+if [ -d "$LOG_DIR/sessions" ]; then
+  {
+    echo "::group::dsh session transcripts (redacted, last 40 lines each)"
+    find "$LOG_DIR/sessions" -type f 2>/dev/null | while IFS= read -r session_file; do
+      echo "--- ${session_file#"$LOG_DIR"/}"
+      tail -n 40 "$session_file" 2>/dev/null || true
+    done
+    echo "::endgroup::"
+  }
+fi
 
 # --- Multi-model handoff --------------------------------------------------
 # The composed prompt tells dsh to write the body to ./claude-review-output.md

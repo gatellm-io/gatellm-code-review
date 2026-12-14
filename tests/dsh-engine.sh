@@ -689,60 +689,50 @@ assert_eq "collect: a declared total that was not reached fails" 1 "$?"
 assert_contains "collect: the unposted tail is reported" "$(cat "$tmpdir/out")" \
   "missing review part(s) for model-f at attempt 1: 3"
 
-# The collector's input contract: one compact JSON object per line, as emitted
-# by `gh api --jq '.[] | {body}'`. A >60000-unit UTF-8 body split across the
-# posting boundary must rejoin byte-for-byte from two or more parts.
-roundtrip=$("$PY" - "$COLLECT" "$tmpdir" <<'PY'
+# Round-trip through the real chunker and the real collector. The chunker
+# splits on UTF-8 bytes, so every posted body stays under GitHub's 65536
+# (UTF-8 bytes >= characters) and rejoins byte-for-byte.
+CHUNK="$ROOT/scripts/chunk-review-comment.py"
+roundtrip=$("$PY" - "$CHUNK" "$COLLECT" "$tmpdir" <<'PY'
 import json, pathlib, subprocess, sys
-collect, tmp = sys.argv[1:3]
+chunk, collect, tmp = sys.argv[1:4]
 text = ("第一行 ✓ 🚀\n" * 8000) + "tail"
-limit = 60000
-# Mirror the workflow chunker: split by UTF-16 code units so a surrogate pair
-# is never cut and every part stays under GitHub's character limit either way.
-parts, current, used = [], [], 0
-for ch in text:
-    width = 2 if ord(ch) > 0xFFFF else 1
-    if used + width > limit:
-        parts.append("".join(current))
-        current, used = [], 0
-    current.append(ch)
-    used += width
-parts.append("".join(current))
-widths = [
-    sum(2 if ord(ch) > 0xFFFF else 1 for ch in part)
-    for part in parts
-]
-lines = [
-    json.dumps(
-        {
-            "body": (
-                f"<!-- gatellm-code-review:multi:999:3:big:"
-                f"{i}/{len(parts)} -->\n{part}"
-            )
-        },
-        ensure_ascii=False,
-    )
-    for i, part in enumerate(parts, 1)
-]
-out = pathlib.Path(tmp, "collect-roundtrip")
+src = pathlib.Path(tmp, "review-src.md")
+src.write_text(text, encoding="utf-8")
+base = pathlib.Path(tmp, "review-part")
 proc = subprocess.run(
-    [sys.executable, collect, str(out)],
-    input="\n".join(lines) + "\n",
-    text=True,
+    [sys.executable, chunk, str(src), "big", "999", "3", str(base)],
     capture_output=True,
+    text=True,
 )
-if len(parts) < 2:
-    print(f"test bug: {len(text)} chars produced one part")
-elif max(widths) > limit:
-    print(f"chunk width {max(widths)} exceeds {limit} UTF-16 units")
-elif proc.returncode != 0:
-    print(f"exit {proc.returncode}: {proc.stderr.strip()}")
+if proc.returncode != 0:
+    print(f"chunk exit {proc.returncode}: {proc.stderr.strip()}")
 else:
-    got = (out / "big.md").read_text(encoding="utf-8")
-    print("ok" if got == text else f"mismatch {len(got)} != {len(text)}")
+    files = [pathlib.Path(p) for p in proc.stdout.split()]
+    sizes = [p.stat().st_size for p in files]
+    lines = [
+        json.dumps({"body": p.read_text(encoding="utf-8")}, ensure_ascii=False)
+        for p in files
+    ]
+    out = pathlib.Path(tmp, "collect-roundtrip")
+    run = subprocess.run(
+        [sys.executable, collect, str(out)],
+        input="\n".join(lines) + "\n",
+        text=True,
+        capture_output=True,
+    )
+    got = (out / "big.md").read_text(encoding="utf-8") if run.returncode == 0 else ""
+    if len(files) < 2:
+        print(f"test bug: {len(text)} chars produced one part")
+    elif max(sizes) >= 65536:
+        print(f"part size {max(sizes)} reaches the 65536 limit")
+    elif run.returncode != 0:
+        print(f"collect exit {run.returncode}: {run.stderr.strip()}")
+    else:
+        print("ok" if got == text else f"mismatch {len(got)} != {len(text)}")
 PY
 )
-assert_eq "collect: a >60000-char UTF-8 review round-trips" "ok" "$roundtrip"
+assert_eq "chunk+collect: a large UTF-8 review round-trips" "ok" "$roundtrip"
 
 # ==========================================================================
 echo "== GitHub wiring =="
@@ -1012,10 +1002,16 @@ if workflow_text.count(author_filter) != 3:
 else:
     ok("workflow: collect/summary/delete only match bot-authored comments")
 
-if "multi:{run_id}:{run_attempt}:{slug}:{i}/{total}" not in workflow_text:
-    fail("workflow: posted markers do not carry the attempt and part total")
-elif "ord(ch) > 0xFFFF" not in workflow_text:
-    fail("workflow: chunks are split by code points, not UTF-16 units")
+chunker_text = open(
+    os.path.join(os.path.dirname(action), "scripts/chunk-review-comment.py"),
+    encoding="utf-8",
+).read()
+if "multi:{run_id}:{attempt}:{slug}:{i}/{total}" not in chunker_text:
+    fail("chunker: posted markers do not carry the attempt and part total")
+elif "LIMIT = 60000" not in chunker_text or 'len(ch.encode("utf-8"))' not in chunker_text:
+    fail("chunker: parts are not bounded by UTF-8 bytes")
+elif "chunk-review-comment.py" not in workflow_text:
+    fail("workflow: the post step does not call the tested chunker")
 elif "multi:${RUN_ID}:" not in workflow_text:
     fail("workflow: collection/deletion are not scoped to the run id")
 elif "multi:${RUN_ID}:${RUN_ATTEMPT}:" in workflow_text:
@@ -1075,8 +1071,6 @@ elif workflow_text.count("| jq -r") < 1 or "| jq -r" not in action_text:
     fail("last-review query does not pipe --slurp output to jq")
 elif 'contains("<!-- gatellm-code-review:multi:")' not in action_text:
     fail("action.yml last-review query can select a multi-model leg comment")
-elif "limit = 60000" not in workflow_text:
-    fail("workflow chunker constant drifted; the test mirrors 60000")
 else:
     ok("prompt queries are valid and the action excludes leg comments")
 
@@ -1088,7 +1082,7 @@ elif 'contains("<!-- gatellm-code-review:multi:") | not' not in compose_text:
 else:
     ok("workflow/prompt: last-review query excludes multi-model leg comments")
 
-if "review-comment-$SLUG.parts" not in workflow_text or "f\"{base}-{i}.md\"" not in workflow_text:
+if "review-comment-$SLUG.parts" not in workflow_text or "chunk-review-comment.py" not in workflow_text:
     fail("workflow: long reviews are not chunked across marker comments")
 elif 'startswith(\\"<!-- gatellm-code-review:multi:' not in workflow_text:
     fail("workflow: leg markers are not matched on the first line")

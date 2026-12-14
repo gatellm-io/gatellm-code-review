@@ -561,20 +561,21 @@ jobs:
           echo "claude_path=${CLAUDE_PATH}" >> $GITHUB_OUTPUT
           echo "Resolved Claude CLI path: ${CLAUDE_PATH:-<empty>}"
 
-      # The dsh engine needs this repository's scripts. The reusable workflow
-      # does not get them from the caller's checkout, so fetch its own source
-      # at the commit that defines this job. Only `scripts/` is needed.
+      # The dsh engine and the multi-model comment chunker need this
+      # repository's scripts. The reusable workflow does not get them from the
+      # caller's checkout, so fetch its own source at the commit that defines
+      # this job. Only `scripts/` is needed.
       #
       # `job.workflow_repository` / `job.workflow_sha` are documented `job`
       # context members (verified against the GitHub Actions contexts reference
       # on 2026-11-11; `job.workflow_ref` and `job.workflow_file_path` are the
-      # other two). They are unavailable on GHES, so the dsh engine cannot run
-      # there. The checkout uses the caller's default `github.token`, which can
-      # read this public repository; a private copy cannot be fetched, so the
-      # dsh engine requires a public copy. A failure here fails the job — there
-      # is no silent fallback.
+      # other two). They are unavailable on GHES, so the dsh engine and
+      # multi-model review cannot run there. The checkout uses the caller's
+      # default `github.token`, which can read this public repository; a
+      # private copy cannot be fetched. A failure here fails the job — there is
+      # no silent fallback.
       - name: Checkout gatellm-code-review scripts
-        if: matrix.engine == 'dsh'
+        if: matrix.engine == 'dsh' || needs.setup.outputs.mode == 'multi'
         uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
@@ -722,33 +723,11 @@ jobs:
           echo "::endgroup::"
           # GitHub caps comments at 65536 characters. Post the full review in
           # marker-tagged parts (collection stitches them back) so the
-          # summarizer never sees a truncated review. The marker carries the
-          # run attempt too: a re-run of the same run id must not mix parts
-          # from different attempts.
-          python3 -X utf8 -c 'import pathlib, sys
-          src, slug, run_id, run_attempt, base = sys.argv[1:6]
-          text = pathlib.Path(src).read_text(encoding="utf-8")
-          # Split by UTF-16 code units, not code points: 60000 leaves ~5.5k
-          # headroom under the documented 65536-character limit even if GitHub
-          # counts UTF-16 units (astral characters weigh 2).
-          limit = 60000
-          parts, current, used = [], [], 0
-          for ch in text:
-              width = 2 if ord(ch) > 0xFFFF else 1
-              if used + width > limit:
-                  parts.append("".join(current))
-                  current, used = [], 0
-              current.append(ch)
-              used += width
-          parts.append("".join(current))
-          total = len(parts)
-          paths = []
-          for i, part in enumerate(parts, 1):
-              p = pathlib.Path(f"{base}-{i}.md")
-              p.write_text(f"<!-- gatellm-code-review:multi:{run_id}:{run_attempt}:{slug}:{i}/{total} -->\n{part}", encoding="utf-8")
-              paths.append(str(p))
-          print("\n".join(paths))
-          ' "review-output/$SLUG.md" "$SLUG" "$RUN_ID" "$RUN_ATTEMPT" "$RUNNER_TEMP/review-comment-$SLUG" > "$RUNNER_TEMP/review-comment-$SLUG.parts"
+          # summarizer never sees a truncated review. The script splits on
+          # UTF-8 byte boundaries and records the part total in each marker.
+          python3 -X utf8 ./.gatellm-code-review/scripts/chunk-review-comment.py \
+            "review-output/$SLUG.md" "$SLUG" "$RUN_ID" "$RUN_ATTEMPT" "$RUNNER_TEMP/review-comment-$SLUG" \
+            > "$RUNNER_TEMP/review-comment-$SLUG.parts"
           while IFS= read -r body_file; do
             [ -n "$body_file" ] || continue
             # Retry transient API/network failures; a dropped part would leave
