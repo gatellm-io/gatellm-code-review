@@ -685,7 +685,21 @@ import json, pathlib, subprocess, sys
 collect, tmp = sys.argv[1:3]
 text = ("第一行 ✓ 🚀\n" * 8000) + "tail"
 limit = 60000
-parts = [text[i:i + limit] for i in range(0, len(text), limit)]
+# Mirror the workflow chunker: split by UTF-16 code units so a surrogate pair
+# is never cut and every part stays under GitHub's character limit either way.
+parts, current, used = [], [], 0
+for ch in text:
+    width = 2 if ord(ch) > 0xFFFF else 1
+    if used + width > limit:
+        parts.append("".join(current))
+        current, used = [], 0
+    current.append(ch)
+    used += width
+parts.append("".join(current))
+widths = [
+    sum(2 if ord(ch) > 0xFFFF else 1 for ch in part)
+    for part in parts
+]
 lines = [
     json.dumps(
         {
@@ -707,6 +721,8 @@ proc = subprocess.run(
 )
 if len(parts) < 2:
     print(f"test bug: {len(text)} chars produced one part")
+elif max(widths) > limit:
+    print(f"chunk width {max(widths)} exceeds {limit} UTF-16 units")
 elif proc.returncode != 0:
     print(f"exit {proc.returncode}: {proc.stderr.strip()}")
 else:

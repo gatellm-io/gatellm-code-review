@@ -525,10 +525,10 @@ runs:
           Before starting your review, run these commands to load context:
 
           1. Load your last review comment (to avoid repeating findings and build on previous feedback):
-          gh api repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments --jq '[.[] | select(.user.login == "github-actions[bot]")] | last | .body'
+          gh api --paginate --slurp repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100 --jq '[.[][] | select(.user.login == "github-actions[bot]")] | last | .body'
 
           2. Load all user comments on this PR (to ensure you don't miss user feedback):
-          gh api repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments --jq '[.[] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security")] | .[] | "--- User: \(.user.login) ---\n\(.body)"'
+          gh api --paginate --slurp repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100 --jq '[.[][] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security")] | .[] | "--- User: \(.user.login) ---\n\(.body)"'
 
           ${{ inputs.user_request != '' && format('User request: {0}\n', inputs.user_request) || '' }}
 

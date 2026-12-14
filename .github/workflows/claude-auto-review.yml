@@ -651,10 +651,10 @@ jobs:
             Before starting your review, run these commands to load context:
 
             1. Load your last review comment (to avoid repeating findings and build on previous feedback):
-            gh api repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments --jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- gatellm-code-review:multi:") | not))] | last | .body'
+            gh api --paginate --slurp repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100 --jq '[.[][] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- gatellm-code-review:multi:") | not))] | last | .body'
 
             2. Load all user comments on this PR (to ensure you don't miss user feedback):
-            gh api repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments --jq '[.[] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security")] | .[] | "--- User: \(.user.login) ---\n\(.body)"'
+            gh api --paginate --slurp repos/${{ github.repository }}/issues/${{ github.event.pull_request.number || github.event.issue.number }}/comments?per_page=100 --jq '[.[][] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security")] | .[] | "--- User: \(.user.login) ---\n\(.body)"'
 
             ${{ inputs.user_request != '' && format('User request: {0}\n', inputs.user_request) || '' }}
 
@@ -1239,9 +1239,15 @@ jobs:
         run: |
           set -euo pipefail
           summary_marker="<!-- gatellm-code-review:summary:${RUN_ID} -->"
-          summary_count=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
+          # A transient API failure here must not fail the job after the
+          # summary already posted: keep the leg comments and let the next run
+          # clean up.
+          if ! summary_count=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
             --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${summary_marker}\"))) | .id" \
-            | wc -l | tr -d ' ')
+            | wc -l | tr -d ' '); then
+            echo "::warning::could not verify the summary marker; keeping per-leg review comments"
+            exit 0
+          fi
           if [ "$summary_count" -eq 0 ]; then
             echo "::warning::no summary marker found for run ${RUN_ID}; keeping per-leg review comments"
             exit 0
