@@ -171,7 +171,7 @@ git push origin v1 --force
 
 El job setup decide el modo según el número de `models` parseado:
 
-- `models` parsea a ≥2 → `mode=multi`: revisión paralela en matriz; los resultados se escriben en `./claude-review-output.md`, empaquetados como artifact; el job `summarize` descarga todos los artifacts, fusiona, desduplica, anota la confianza y publica un comentario de resumen.
+- `models` parsea a ≥2 → `mode=multi`: revisión paralela en matriz; cada leg del modelo entrega su resultado como comentario de PR con marcador oculto; el job `summarize` recoge los comentarios del mismo run (las revisiones largas se publican en partes y se reensamblan), fusiona, desduplica, anota la confianza y publica un comentario de resumen, tras lo cual elimina los comentarios de las legs.
 - `models` parsea a ≤1 → `mode=single`: revisión de un solo modelo, publica un comentario del PR directamente.
 
 > La composite action siempre está en modo de un solo modelo, equivalente a `mode=single`.
@@ -204,12 +204,10 @@ El idioma del comentario se controla con `review_language` (por defecto inglés;
 
 Consulta los valores por defecto del `prompt` en `action.yml` / el archivo del workflow para más detalles.
 
-### Artifacts
+### Sin artifacts
 
-Cada ejecución sube artifacts para depuración (descárgalos desde la página de resumen de la ejecución del workflow):
+Por política de la organización, esta action no sube artifacts de Actions. Los resultados multi-modelo se entregan como comentarios de PR con marcadores ocultos; los diagnósticos quedan en `/tmp` del runner y los elimina el paso de limpieza `if: always()`. Consulta `README.md` para más detalles.
 
-- `claude-exec-log*` (composite action y reusable workflow): logs de ejecución de Claude, conservados 3 días.
-- `claude-review-*` (solo multi-modelo): el markdown de revisión original de cada modelo, conservado 7 días; el job de resumen los consume para construir el comentario fusionado.
 
 ## Validación local
 

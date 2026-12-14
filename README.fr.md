@@ -171,7 +171,7 @@ git push origin v1 --force
 
 Le job setup décide du mode en fonction du nombre de `models` analysés :
 
-- `models` analyse à ≥2 → `mode=multi` : revue parallèle matricielle ; les résultats sont écrits dans `./claude-review-output.md`, empaquetés en artefact ; le job `summarize` télécharge tous les artefacts, fusionne, déduplique, annote la confiance et publie un commentaire de synthèse.
+- `models` analyse à ≥2 → `mode=multi` : revue parallèle matricielle ; chaque jambe de modèle transmet son résultat via un commentaire de PR à marqueur caché ; le job `summarize` collecte les commentaires du même run (les revues longues sont publiées en parties puis réassemblées), fusionne, déduplique, annote la confiance et publie un commentaire de synthèse, puis supprime les commentaires des jambes.
 - `models` analyse à ≤1 → `mode=single` : revue mono-modèle, publie directement un commentaire sur la PR.
 
 > L'action composite est toujours en mode mono-modèle, équivalent à `mode=single`.
@@ -204,12 +204,10 @@ La langue du commentaire est contrôlée par `review_language` (anglais par déf
 
 Voir les valeurs par défaut de `prompt` dans `action.yml` / le fichier de workflow pour plus de détails.
 
-### Artefacts
+### Aucun artefact
 
-Chaque exécution téléverse des artefacts à des fins de débogage (téléchargeables depuis la page de résumé de l'exécution du workflow) :
+Conformément à la politique de l'organisation, cette action ne téléverse aucun artefact Actions. Les résultats multi-modèles sont transmis via des commentaires de PR à marqueurs cachés ; les diagnostics restent sous `/tmp` sur le runner et sont supprimés par l'étape de nettoyage `if: always()`. Voir `README.md` pour les détails.
 
-- `claude-exec-log*` (action composite et workflow réutilisable) : journaux d'exécution de Claude, conservés 3 jours.
-- `claude-review-*` (multi-modèles uniquement) : markdown de revue brut de chaque modèle, conservé 7 jours ; le job de synthèse les consomme pour construire le commentaire fusionné.
 
 ## Validation locale
 

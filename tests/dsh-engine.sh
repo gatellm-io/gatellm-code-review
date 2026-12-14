@@ -622,6 +622,34 @@ status="$(run_case test-big REVIEW_PROMPT="$big")"
 assert_eq "run: an oversized prompt fails" 1 "$status"
 assert_contains "run: the oversized prompt explains the limit" "$(cat "$tmpdir/out")" "MAX_ARG_STRLEN"
 
+# --- comment collection: parts stitched in order, gaps fail ----------------
+COLLECT="$ROOT/scripts/collect-review-comments.py"
+collect_dir="$tmpdir/collect-ok"
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:model-b:2 -->\nSECOND"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:model-b:1 -->\nFIRST"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:model-a -->\nONLY"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: out-of-order parts are accepted" 0 "$?"
+assert_eq "collect: parts are stitched in numeric order" "FIRSTSECOND" \
+  "$(cat "$collect_dir/model-b.md")"
+assert_eq "collect: a single-part review keeps its body" "ONLY" \
+  "$(cat "$collect_dir/model-a.md")"
+
+collect_dir="$tmpdir/collect-gap"
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:model-c:1 -->\nFIRST"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:model-c:3 -->\nTHIRD"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: a missing middle part fails the step" 1 "$?"
+assert_contains "collect: the gap is reported" "$(cat "$tmpdir/out")" \
+  "missing review part(s) for model-c: 2"
+if [ -e "$collect_dir/model-c.md" ]; then
+  bad "collect: a truncated review must not be written"
+else
+  ok "collect: a truncated review is not written"
+fi
+
 # ==========================================================================
 echo "== GitHub wiring =="
 "$PY" - "$ROOT/action.yml" "$ROOT/.github/workflows/claude-auto-review.yml" <<'PY'
@@ -895,10 +923,11 @@ if "multi:${RUN_ID}:" not in workflow_text:
 else:
     ok("workflow: run id is interpolated, not read from jq env")
 
-if "[A-Za-z0-9][A-Za-z0-9._-]*" not in workflow_text:
-    fail("workflow: collected slug is not validated against a strict pattern")
+collector_text = open(os.path.join(os.path.dirname(action), "scripts/collect-review-comments.py"), encoding="utf-8").read()
+if "[A-Za-z0-9][A-Za-z0-9._-]*" not in collector_text:
+    fail("collector: collected slug is not validated against a strict pattern")
 else:
-    ok("workflow: collected slug is validated before writing a file")
+    ok("collector: collected slug is validated before writing a file")
 
 delete_step = next((b for _, _, n, b in steps(workflow, r"^  [A-Za-z0-9_-]+:$") if n == "Delete per-leg review comments"), "")
 if "always()" in delete_step:
@@ -907,10 +936,12 @@ elif "steps.summarize_1.outcome == 'success'" not in delete_step or "steps.summa
     fail("workflow: leg-comment deletion is not gated on a successful summary")
 elif "gatellm-code-review:summary:" not in delete_step or 'summary_count' not in delete_step:
     fail("workflow: leg-comment deletion does not verify that a summary marker was posted")
-elif '[ "$rid" -le "$RUN_ID" ]' not in delete_step:
-    fail("workflow: leg comments from older cancelled runs are never cleaned up")
+elif '[ "$rid" -eq "$RUN_ID" ]' not in delete_step:
+    fail("workflow: leg-comment sweep is not limited to the run that posted the summary")
+elif '[ "$rid" -le "$RUN_ID" ]' in delete_step:
+    fail("workflow: sweep also touches older runs that may still be collecting their comments")
 else:
-    ok("workflow: leg comments are deleted only after a summary marker posts, including older runs")
+    ok("workflow: leg comments are deleted only after this run's summary marker posts")
 
 if '<!-- gatellm-code-review:summary:${{ github.run_id }} -->' not in workflow_text:
     fail("workflow: summarize prompt does not ask for the summary marker")
@@ -943,6 +974,22 @@ if 'startswith(\\"${summary_marker}' not in workflow_text:
     fail("workflow: summary marker is not matched on the first line")
 else:
     ok("workflow: summary marker is matched on the first line")
+
+post_step = next((b for _, _, n, b in steps(workflow, r"^  [A-Za-z0-9_-]+:$") if n == "Post review output as PR comment"), "")
+collect_step = next((b for _, _, n, b in steps(workflow, r"^  [A-Za-z0-9_-]+:$") if n == "Collect review comments"), "")
+for label, body in (("posting", post_step), ("collection", collect_step)):
+    if "command -v python3" not in body:
+        fail(f"workflow: the {label} step does not check for python3")
+    else:
+        ok(f"workflow: the {label} step fails clearly when python3 is missing")
+if "for attempt in 1 2 3" not in post_step or "sleep $((attempt * 5))" not in post_step:
+    fail("workflow: part posting is not retried on transient API failures")
+else:
+    ok("workflow: each review part is retried before the leg fails")
+if "scripts/collect-review-comments.py ./claude-reviews" not in collect_step:
+    fail("workflow: collection does not use the stitched, gap-checking collector")
+else:
+    ok("workflow: collection uses the tested collector script")
 
 if "Relocate execution log" in workflow_text or "Relocate execution log" in action_text:
     fail("workflow/action: dead execution-log relocation step still present")

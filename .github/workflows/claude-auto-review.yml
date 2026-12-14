@@ -704,6 +704,10 @@ jobs:
           SLUG: ${{ matrix.slug }}
         run: |
           set -euo pipefail
+          command -v python3 >/dev/null || {
+            echo "::error::python3 is required for the multi-model handoff (chunked PR comments)"
+            exit 1
+          }
           echo "::group::Full review output ($SLUG)"
           cat "review-output/$SLUG.md"
           echo "::endgroup::"
@@ -724,7 +728,21 @@ jobs:
           ' "review-output/$SLUG.md" "$SLUG" "$RUN_ID" "$RUNNER_TEMP/review-comment-$SLUG" > "$RUNNER_TEMP/review-comment-$SLUG.parts"
           while IFS= read -r body_file; do
             [ -n "$body_file" ] || continue
-            gh pr comment "$PR_NUMBER" --body-file "$body_file"
+            # Retry transient API/network failures; a dropped part would leave
+            # the collector with a gap, so make the post itself resilient.
+            posted=false
+            for attempt in 1 2 3; do
+              if gh pr comment "$PR_NUMBER" --body-file "$body_file"; then
+                posted=true
+                break
+              fi
+              echo "::warning::comment post failed (attempt $attempt/3); retrying"
+              sleep $((attempt * 5))
+            done
+            if [ "$posted" != "true" ]; then
+              echo "::error::failed to post review part $body_file after 3 attempts"
+              exit 1
+            fi
           done < "$RUNNER_TEMP/review-comment-$SLUG.parts"
 
   summarize:
@@ -863,33 +881,15 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
+          command -v python3 >/dev/null || {
+            echo "::error::python3 is required for the multi-model handoff (comment collection)"
+            exit 1
+          }
           mkdir -p ./claude-reviews
           echo "Collecting multi-model review comments for run ${RUN_ID}"
           gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
             --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- gatellm-code-review:multi:${RUN_ID}:\"))) | {body}" \
-          | python3 -X utf8 -c '
-          import sys, json, re, pathlib
-          out = pathlib.Path("claude-reviews")
-          collected = {}
-          for line in sys.stdin:
-              line = line.strip()
-              if not line:
-                  continue
-              body = json.loads(line)["body"]
-              m = re.match(r"<!-- gatellm-code-review:multi:[^:]+:([A-Za-z0-9][A-Za-z0-9._-]*)(?::(\d+))? -->", body)
-              if not m:
-                  continue
-              slug = m.group(1)
-              if slug in (".", ".."):
-                  continue
-              part = int(m.group(2) or 1)
-              content = re.sub(r"^<!-- gatellm-code-review:multi:[^\n]*-->\n?", "", body)
-              collected.setdefault(slug, {})[part] = content
-          for slug, parts in collected.items():
-              text = "".join(parts[i] for i in sorted(parts))
-              (out / f"{slug}.md").write_text(text, encoding="utf-8")
-          print(f"collected {len(collected)} review file(s) from {sum(len(p) for p in collected.values())} comment(s)")
-          '
+          | python3 -X utf8 scripts/collect-review-comments.py ./claude-reviews
 
       - name: Verify review outputs
         id: verify
@@ -1196,17 +1196,19 @@ jobs:
             echo "::warning::no summary marker found for run ${RUN_ID}; keeping per-leg review comments"
             exit 0
           fi
-          echo "Deleting leg comments for run ${RUN_ID} and older runs (summary posted)"
-          # Also remove markers from older runs: cancel-in-progress can cancel a
-          # run before its delete step, leaving raw reviews on the PR forever.
-          # Run IDs are monotonically increasing.
+          echo "Deleting leg comments for run ${RUN_ID} (summary posted)"
+          # Only this run's markers: pull_request and issue_comment runs use
+          # different concurrency groups, so an older run id can still be in
+          # flight and must keep its comments until it collects them. Stale
+          # legs from cancelled/failed runs are folded away by the minimize
+          # step instead.
           gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- gatellm-code-review:multi:\"))) | \"\\(.id)\\t\\(.body | split(\"\\n\")[0])\"" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- gatellm-code-review:multi:${RUN_ID}:\"))) | \"\\(.id)\\t\\(.body | split(\"\\n\")[0])\"" \
           | while IFS=$'\t' read -r id marker; do
               [ -n "$id" ] || continue
               rid=$(printf '%s' "$marker" | sed -n 's/.*<!-- gatellm-code-review:multi:\([0-9][0-9]*\):.*/\1/p')
               [ -n "$rid" ] || continue
-              if [ "$rid" -le "$RUN_ID" ]; then
+              if [ "$rid" -eq "$RUN_ID" ]; then
                 gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$id" || true
               fi
             done

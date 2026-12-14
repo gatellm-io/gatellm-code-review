@@ -171,7 +171,7 @@ git push origin v1 --force
 
 Der setup-Job entscheidet den Modus basierend auf der geparsten `models`-Anzahl:
 
-- `models` parst zu ≥2 → `mode=multi`: paralleles Matrix-Review; Ergebnisse werden nach `./claude-review-output.md` geschrieben und als Artifact paketiert; der `summarize`-Job lädt alle Artifacts herunter, fasst zusammen, dedupliziert, annotiert die Konfidenz und postet einen Zusammenfassungs-Kommentar.
+- `models` parst zu ≥2 → `mode=multi`: paralleles Matrix-Review; jede Modell-Leg übergibt ihr Ergebnis als PR-Kommentar mit verstecktem Marker; der `summarize`-Job sammelt die Kommentare desselben Runs (lange Reviews werden gestückelt gepostet und wieder zusammengesetzt), fasst zusammen, dedupliziert, annotiert die Konfidenz und postet einen Zusammenfassungs-Kommentar, danach werden die Leg-Kommentare gelöscht.
 - `models` parst zu ≤1 → `mode=single`: Einzelmodell-Review, postet direkt einen PR-Kommentar.
 
 > Die Composite-Action ist immer im Einzelmodell-Modus, äquivalent zu `mode=single`.
@@ -204,12 +204,10 @@ Die Sprache der Kommentare wird über `review_language` gesteuert (Standard Engl
 
 Einzelheiten zum Standard-`prompt` siehe `action.yml` / die Workflow-Datei.
 
-### Artifacts
+### Keine Artifacts
 
-Jeder Lauf lädt Artifacts zum Debuggen hoch (Download über die Summary-Seite des Workflow-Laufs):
+Laut Organisationsrichtlinie lädt diese Action keine Actions-Artifacts hoch. Multi-Modell-Ergebnisse werden als PR-Kommentare mit versteckten Markern übergeben; Diagnosedaten bleiben unter `/tmp` auf dem Runner und werden vom `if: always()`-Aufräumschritt entfernt. Details siehe `README.md`.
 
-- `claude-exec-log*` (Composite-Action und Reusable-Workflow): Claude-Ausführungsprotokolle, 3 Tage aufbewahrt.
-- `claude-review-*` (nur Multi-Modell): rohes Review-Markdown jedes Modells, 7 Tage aufbewahrt; der summarize-Job verwendet sie, um den zusammengeführten Kommentar zu erstellen.
 
 ## Lokale Validierung
 

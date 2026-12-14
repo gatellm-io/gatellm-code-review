@@ -171,7 +171,7 @@ git push origin v1 --force
 
 setup 任務會依據解析後的 `models` 數量決定模式:
 
-- `models` 解析為 ≥2 → `mode=multi`:矩陣並行審查;結果寫入 `./claude-review-output.md`,打包為 artifact;`summarize` 任務會下載所有 artifact、合併、去重複、標註信心度,並發佈一則摘要留言。
+- `models` 解析為 ≥2 → `mode=multi`:矩陣並行審查;每個模型分支以帶隱藏標記的 PR 留言交接結果;`summarize` 任務收集同一個 run 的留言(過長的審查會分片張貼再拼接),合併、去重複、標註信心度,發佈摘要留言後刪除各分支留言。
 - `models` 解析為 ≤1 → `mode=single`:單一模型審查,直接發佈 PR 留言。
 
 > 組合式 action 始終為單一模型模式,等同於 `mode=single`。
@@ -204,12 +204,10 @@ setup 任務會依據解析後的 `models` 數量決定模式:
 
 完整詳情請見 `action.yml` / 工作流程檔案中的 `prompt` 預設值。
 
-### 執行產物
+### 無 Actions artifact
 
-每次執行都會上傳 artifact 以供除錯(可從工作流程執行頁面的摘要下載):
+依照組織政策,此 action 不會上傳 Actions artifact。多模型結果透過帶隱藏標記的 PR 留言交接;診斷資訊留在 runner 的 `/tmp`,由 `if: always()` 清理步驟刪除。詳情請見 `README.md`。
 
-- `claude-exec-log*`(組合式 action 與可重複使用的工作流程):Claude 執行日誌,保留 3 天。
-- `claude-review-*`(僅多模型):每個模型的原始審查 markdown,保留 7 天;summarize 任務會使用這些檔案來產生合併後的留言。
 
 ## 本地驗證
 
