@@ -822,8 +822,6 @@ for job, line, name, body in steps(workflow, r"^  [A-Za-z0-9_-]+:$"):
 # --- dsh artifacts are scoped to this run ----------------------------------
 # An unanchored glob can pick up another in-flight run's session transcripts on
 # a shared self-hosted runner.
-DSH_SCOPED_GLOB = "/tmp/dsh-execution-output-*-${{ github.run_id }}-*"
-CLAUDE_SCOPED_GLOB = "/tmp/claude-execution-output-*-${{ github.run_id }}-*.json"
 action_text = "\n".join(read(action))
 workflow_text = "\n".join(read(workflow))
 # org policy: no Actions artifact uploads/downloads. Multi-model review handoff
@@ -865,32 +863,57 @@ elif "leaving is_fork unset" not in workflow_text:
 else:
     ok("workflow: both early-return paths fill is_fork best-effort")
 
-# --- dsh diagnostics are cleaned up only after the upload ------------------
+# --- dsh diagnostics are cleaned up on every run ---------------------------
 # A reused self-hosted runner must not accumulate one session transcript per run.
 for path in (action, workflow):
     job_re = r"^  [A-Za-z0-9_-]+:$" if path == workflow else None
     entries = steps(path, job_re)
-    for i, (job, line, name, body) in enumerate(entries):
-        if not name.startswith("Upload execution log"):
-            continue
-        next_name = entries[i + 1][2] if i + 1 < len(entries) else ""
-        if not next_name.startswith("Clean up dsh diagnostics"):
-            fail(f"{path}:{line} [{job}] '{name}' is not followed by a dsh cleanup step")
-            continue
-        cleanup_body = entries[i + 1][3]
-        if "always()" not in cleanup_body:
+    cleanups = [
+        (job, line, name, body)
+        for job, line, name, body in entries
+        if name.startswith("Clean up dsh diagnostics")
+    ]
+    if not cleanups:
+        fail(f"{path}: no dsh diagnostics cleanup step")
+    for job, line, name, body in cleanups:
+        if "always()" not in body:
             fail(f"{path}:{line} [{job}] the cleanup step is not gated on always()")
-        elif "dsh-execution-output-" not in cleanup_body or "attempt*" not in cleanup_body:
+        elif "dsh-execution-output-" not in body or "attempt*" not in body:
             fail(f"{path}:{line} [{job}] the cleanup step does not remove this run's dsh diagnostics")
         else:
-            ok(f"{path}:{line} [{job}] dsh diagnostics are cleaned up after '{name}'")
+            ok(f"{path}:{line} [{job}] dsh diagnostics are cleaned up on every run")
 
-# The composite action must upload dsh diagnostics on success too, not only on
-# failure, or a review that completes but comes out wrong ships nothing.
-if "Upload execution log" in action_text:
-    fail("action.yml: still uploads execution logs as artifacts")
+# --- comment handoff: author-scoped, slug-validated, success-gated ----------
+author_filter = 'select(.user.login == \\"github-actions[bot]\\"'
+if workflow_text.count(author_filter) != 2:
+    fail(f"workflow: expected collect and delete to filter by bot author, found {workflow_text.count(author_filter)}")
 else:
-    ok("action.yml: execution logs stay in the job log (no artifact)")
+    ok("workflow: collect/delete only match bot-authored comments")
+
+if "multi:${RUN_ID}:" not in workflow_text:
+    fail("workflow: run id is not interpolated from the shell into the jq filter")
+else:
+    ok("workflow: run id is interpolated, not read from jq env")
+
+if "[A-Za-z0-9][A-Za-z0-9._-]*" not in workflow_text:
+    fail("workflow: collected slug is not validated against a strict pattern")
+else:
+    ok("workflow: collected slug is validated before writing a file")
+
+delete_step = next((b for _, _, n, b in steps(workflow, r"^  [A-Za-z0-9_-]+:$") if n == "Delete per-leg review comments"), "")
+if "always()" in delete_step:
+    fail("workflow: leg comments are deleted on failure, losing the only review copy")
+elif "steps.summarize_1.outcome == 'success'" not in delete_step or "steps.summary_dsh.outcome == 'success'" not in delete_step:
+    fail("workflow: leg-comment deletion is not gated on a successful summary")
+else:
+    ok("workflow: leg comments are deleted only after the summary posts")
+
+if "Relocate execution log" in workflow_text or "Relocate execution log" in action_text:
+    fail("workflow/action: dead execution-log relocation step still present")
+elif "Upload execution log" in action_text or "Upload review artifact" in action_text:
+    fail("action.yml: still uploads execution logs or reviews as artifacts")
+else:
+    ok("action.yml/workflow: no artifact upload or dead relocation steps")
 
 # The shipped issue_comment examples must carry the author_association guard.
 repo_root = os.path.dirname(action)

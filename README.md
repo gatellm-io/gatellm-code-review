@@ -163,7 +163,7 @@ The caller repo needs the following in Settings → Secrets and variables → Ac
 
 ## Runner requirements
 
-**Self-hosted runners must run Actions Runner >= 2.327.1 with `node24` support.** The steps in this action use `actions/checkout@v7`, `actions/github-script@v9`, `actions/setup-node@v7`, `actions/upload-artifact@v7` and `actions/download-artifact@v8`; all five run on Node.js 24, and the artifact actions state a minimum Actions Runner version of 2.327.1 (`checkout`/`github-script`/`setup-node` carry the same floor). An older runner fails those steps: `Upload execution log` fails, and in multi-model mode `Upload review artifact` fails too, so the `summarize` job then fails at `Download all review artifacts` with `Artifact not found for pattern claude-review-*` and no summary comment is posted. GitHub-hosted runners are always current; this only affects self-hosted fleets, including the `[self-hosted, Linux, fargate-runner]` example in Mode 2 — upgrade them before moving the rolling `v1` tag to a release containing this change.
+**Self-hosted runners must run Actions Runner >= 2.327.1 with `node24` support.** The steps in this action use `actions/checkout@v7`, `actions/github-script@v9` and `actions/setup-node@v7`; all three run on Node.js 24 and state a minimum Actions Runner version of 2.327.1. An older runner fails those steps. This action produces **no Actions artifacts**: multi-model results are handed off as hidden-marker PR comments (see Behavior notes), so no artifact-download step or retention window is involved. GitHub-hosted runners are always current; this only affects self-hosted fleets, including the `[self-hosted, Linux, fargate-runner]` example in Mode 2 — upgrade them before moving the rolling `v1` tag to a release containing this change.
 
 **The `dsh` engine adds three runner requirements** (the `claude-code` path is unaffected):
 
@@ -223,7 +223,7 @@ git push origin v1 --force
 
 The setup job decides the mode based on the parsed `models` count:
 
-- `models` parses to ≥2 → `mode=multi`: matrix parallel review; results are written to `./claude-review-output.md`, packaged as an artifact; the `summarize` job downloads all artifacts, merges, deduplicates, annotates confidence, and posts one summary comment.
+- `models` parses to ≥2 → `mode=multi`: matrix parallel review; each leg posts its review as a PR comment carrying a hidden `<!-- gatellm-code-review:multi:<run_id>:<slug> -->` marker; the `summarize` job collects those bot-authored comments, merges, deduplicates, annotates confidence, posts one summary comment, then deletes the leg comments (only after the summary posted).
 - `models` parses to ≤1 → `mode=single`: single-model review, posts a PR comment directly.
 
 > The composite action is always single-model mode, equivalent to `mode=single`.
@@ -305,12 +305,9 @@ Comment language is controlled by `review_language` (default English; empty or u
 
 See the `prompt` defaults in `action.yml` / the workflow file for full details.
 
-### Artifacts
+### No artifacts
 
-Each run uploads artifacts for debugging (download from the workflow run's summary page):
-
-- `claude-exec-log*` (composite action and reusable workflow): engine execution logs — the Claude execution JSON, or the dsh `final.md`, `stderr.log`, `dump-config.txt`, generated `patch.yml` and session logs — retained 1 day by the composite action and 3 days by the reusable workflow. The artifact name is unchanged so existing download scripts keep working.
-- `claude-review-*` (multi-model only): each model's raw review markdown, retained 7 days; the summarize job consumes them to build the merged comment.
+Per org policy this action does not upload Actions artifacts. Multi-model handoff is the hidden-marker PR comment described in Behavior notes. Debugging evidence is the job log (engine stdout/stderr) and, until the summary posts, the per-leg PR comments themselves; a successful summary deletes the leg comments after merging them.
 
 ## Local validation
 

@@ -655,30 +655,8 @@ jobs:
             --allowedTools "${{ needs.setup.outputs.mode == 'multi' && 'Write,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh api:*),Bash(gh pr checks:*),Bash(gh repo view:*)' || 'mcp__github_inline_comment__create_inline_comment,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh api:*),Bash(gh pr checks:*),Bash(gh repo view:*)' }}"
             ${{ matrix.model != '' && format('--model {0}', matrix.model) || '' }}
 
-      - name: Relocate execution log
-        id: relocate_review_log
-        if: always()
-        shell: bash
-        run: |
-          src="${{ steps.review_1.outputs.execution_file }}"
-          if [ -z "$src" ] || [ ! -f "$src" ]; then
-            echo "No execution file found (steps.review_1.outputs.execution_file empty or missing); skipping"
-            echo "dst=" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-          proj_dir=$(ls -td ~/.claude/projects/*/ 2>/dev/null | head -1 || true)
-          sid="unknown"
-          if [ -n "$proj_dir" ]; then
-            latest=$(ls -t "$proj_dir"/*.jsonl 2>/dev/null | head -1 || true)
-            [ -n "$latest" ] && sid=$(basename "$latest" .jsonl)
-          fi
-          dst="/tmp/claude-execution-output-${sid}-${{ github.run_id }}-attempt${{ github.run_attempt }}.json"
-          cp "$src" "$dst"
-          echo "Copied execution log to $dst"
-          echo "dst=$dst" >> $GITHUB_OUTPUT
-
       - name: Clean up dsh diagnostics
-        # After the upload: a reused self-hosted runner must not accumulate one
+        # On a reused self-hosted runner the session transcript must not accumulate one
         # session transcript per run under /tmp. Scoped to this leg's slug so a
         # parallel matrix leg's directory is never removed.
         if: always()
@@ -722,6 +700,22 @@ jobs:
             printf '<!-- gatellm-code-review:multi:%s:%s -->\n' "$RUN_ID" "$SLUG"
             cat "review-output/$SLUG.md"
           } > "$BODY"
+          # GitHub rejects comments over 65536 characters; artifacts had no such
+          # limit, so truncate explicitly instead of failing this leg.
+          python3 -c 'import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          data = p.read_bytes()
+          limit = 65536
+          if len(data) > limit:
+              note = b"\n\n> Review truncated to fit the 65536-character GitHub limit; see the job log for the full review.\n"
+              cut = data[: limit - len(note)]
+              while cut and (cut[-1] & 0xC0) == 0x80:
+                  cut = cut[:-1]
+              if cut and cut[-1] >= 0xC0:
+                  cut = cut[:-1]
+              p.write_bytes(cut + note)
+              print(f"truncated review comment to {limit} bytes")
+          ' "$BODY"
           gh pr comment "$PR_NUMBER" --body-file "$BODY"
 
   summarize:
@@ -861,8 +855,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ./claude-reviews
+          echo "Collecting multi-model review comments for run ${RUN_ID}"
           gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq '.[] | select(.body | contains("<!-- gatellm-code-review:multi:" + env.RUN_ID + ":")) | {body}' \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"<!-- gatellm-code-review:multi:${RUN_ID}:\"))) | {body}" \
           | python3 -c '
           import sys, json, re, pathlib
           out = pathlib.Path("claude-reviews")
@@ -872,11 +867,14 @@ jobs:
               if not line:
                   continue
               body = json.loads(line)["body"]
-              m = re.search(r"<!-- gatellm-code-review:multi:[^:]+:([^\s]+) -->", body)
+              m = re.search(r"<!-- gatellm-code-review:multi:[^:]+:([A-Za-z0-9][A-Za-z0-9._-]*) -->", body)
               if not m:
                   continue
+              slug = m.group(1)
+              if slug in (".", ".."):
+                  continue
               body = re.sub(r"^<!-- gatellm-code-review:multi:[^\n]*-->\n?", "", body)
-              (out / f"{m.group(1)}.md").write_text(body)
+              (out / f"{slug}.md").write_text(body)
               n += 1
           print(f"collected {n} review comment(s)")
           '
@@ -1159,32 +1157,11 @@ jobs:
             --allowedTools "Read,Glob,mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh api:*)"
             ${{ needs.setup.outputs.summary_model != '' && format('--model {0}', needs.setup.outputs.summary_model) || '' }}
 
-      - name: Relocate execution log (summarize)
-        id: relocate_summary_log
-        if: always()
-        shell: bash
-        run: |
-          src="${{ steps.summarize_1.outputs.execution_file }}"
-          if [ -z "$src" ] || [ ! -f "$src" ]; then
-            echo "No execution file found (steps.summarize_1.outputs.execution_file empty or missing); skipping"
-            echo "dst=" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-          proj_dir=$(ls -td ~/.claude/projects/*/ 2>/dev/null | head -1 || true)
-          sid="unknown"
-          if [ -n "$proj_dir" ]; then
-            latest=$(ls -t "$proj_dir"/*.jsonl 2>/dev/null | head -1 || true)
-            [ -n "$latest" ] && sid=$(basename "$latest" .jsonl)
-          fi
-          dst="/tmp/claude-execution-output-${sid}-${{ github.run_id }}-summary-attempt${{ github.run_attempt }}.json"
-          cp "$src" "$dst"
-          echo "Copied execution log to $dst"
-          echo "dst=$dst" >> $GITHUB_OUTPUT
-
       - name: Delete per-leg review comments
-        # The merged summary is posted; remove the hidden-marker leg comments so the
-        # PR does not accumulate one comment per model per run.
-        if: always()
+        # Only after the merged summary actually posted: the leg comments are the
+        # only copy of each model's review now that artifacts are gone, so a failed
+        # summary must leave them in place.
+        if: ${{ !cancelled() && (steps.summarize_1.outcome == 'success' || steps.summary_dsh.outcome == 'success') }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1192,15 +1169,16 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
+          echo "Deleting leg comments for run ${RUN_ID} (summary posted)"
           gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq '.[] | select(.body | contains("<!-- gatellm-code-review:multi:" + env.RUN_ID + ":")) | .id' \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"<!-- gatellm-code-review:multi:${RUN_ID}:\"))) | .id" \
           | while IFS= read -r id; do
               [ -n "$id" ] || continue
               gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$id" || true
             done
 
       - name: Clean up dsh diagnostics (summarize)
-        # After the upload; the summarize leg's slug is `summary`.
+        # The summarize leg's slug is `summary`.
         if: always()
         shell: bash
         run: rm -rf /tmp/dsh-execution-output-summary-${{ github.run_id }}-attempt*
