@@ -355,7 +355,7 @@ summary="$(compose summarize multi)"
 assert_contains "compose: summary reads the reviews" "$summary" "./claude-reviews/"
 assert_contains "compose: summary applies the caller guidelines" "$summary" "<review-guidelines>"
 assert_contains "compose: summary posts exactly one comment" "$summary" "exactly one"
-assert_contains "compose: summary carries the marker" "$summary" "<!-- gatellm-code-review:dsh -->"
+assert_contains "compose: summary carries the marker" "$summary" "<!-- gatellm-code-review:summary:"
 
 # User input must stay inert text.
 injected="$(ROLE=review MODE=single REPO='o/r' PR_NUMBER='7' REVIEW_PROMPT='x' \
@@ -885,10 +885,10 @@ for path in (action, workflow):
 
 # --- comment handoff: author-scoped, slug-validated, success-gated ----------
 author_filter = 'select(.user.login == \\"github-actions[bot]\\"'
-if workflow_text.count(author_filter) != 2:
-    fail(f"workflow: expected collect and delete to filter by bot author, found {workflow_text.count(author_filter)}")
+if workflow_text.count(author_filter) != 3:
+    fail(f"workflow: expected collect, summary check and delete to filter by bot author, found {workflow_text.count(author_filter)}")
 else:
-    ok("workflow: collect/delete only match bot-authored comments")
+    ok("workflow: collect/summary/delete only match bot-authored comments")
 
 if "multi:${RUN_ID}:" not in workflow_text:
     fail("workflow: run id is not interpolated from the shell into the jq filter")
@@ -905,8 +905,24 @@ if "always()" in delete_step:
     fail("workflow: leg comments are deleted on failure, losing the only review copy")
 elif "steps.summarize_1.outcome == 'success'" not in delete_step or "steps.summary_dsh.outcome == 'success'" not in delete_step:
     fail("workflow: leg-comment deletion is not gated on a successful summary")
+elif "gatellm-code-review:summary:" not in delete_step or 'summary_count' not in delete_step:
+    fail("workflow: leg-comment deletion does not verify that a summary marker was posted")
+elif '[ "$rid" -le "$RUN_ID" ]' not in delete_step:
+    fail("workflow: leg comments from older cancelled runs are never cleaned up")
 else:
-    ok("workflow: leg comments are deleted only after the summary posts")
+    ok("workflow: leg comments are deleted only after a summary marker posts, including older runs")
+
+if '<!-- gatellm-code-review:summary:${{ github.run_id }} -->' not in workflow_text:
+    fail("workflow: summarize prompt does not ask for the summary marker")
+elif 'gatellm-code-review:summary:' not in open("scripts/prompt/compose.sh").read():
+    fail("scripts/prompt/compose.sh: dsh summarize prompt lacks the summary marker")
+else:
+    ok("workflow/prompt: both summarize engines emit the summary marker")
+
+if "currentLegMarker" not in workflow_text:
+    fail("workflow: minimize step does not exclude current-run leg comments")
+else:
+    ok("workflow: minimize step leaves current-run leg comments visible until the summary")
 
 if "Relocate execution log" in workflow_text or "Relocate execution log" in action_text:
     fail("workflow/action: dead execution-log relocation step still present")

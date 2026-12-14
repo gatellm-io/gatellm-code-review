@@ -281,6 +281,15 @@ jobs:
               core.setOutput('too_large', 'false');
             }
 
+      - name: Require python3 for the multi-model handoff
+        # The comment handoff uses python3 for collection and truncation; fail
+        # before fanning out instead of in every review leg.
+        if: steps.plan.outputs.mode == 'multi'
+        shell: bash
+        run: |
+          command -v python3 >/dev/null 2>&1 \
+            || { echo "::error::python3 is required for the multi-model PR-comment handoff"; exit 1; }
+
   review:
     needs: setup
     if: needs.setup.outputs.too_large != 'true'
@@ -700,14 +709,19 @@ jobs:
             printf '<!-- gatellm-code-review:multi:%s:%s -->\n' "$RUN_ID" "$SLUG"
             cat "review-output/$SLUG.md"
           } > "$BODY"
-          # GitHub rejects comments over 65536 characters; artifacts had no such
-          # limit, so truncate explicitly instead of failing this leg.
-          python3 -c 'import pathlib, sys
+          # Keep the full review recoverable in the job log before any truncation:
+          # the leg comment is deleted after the summary, and artifacts are gone.
+          echo "::group::Full review output ($SLUG)"
+          cat "review-output/$SLUG.md"
+          echo "::endgroup::"
+          # GitHub rejects comments over 65536 characters; truncate explicitly
+          # instead of failing this leg.
+          python3 -X utf8 -c 'import pathlib, sys
           p = pathlib.Path(sys.argv[1])
           data = p.read_bytes()
           limit = 65536
           if len(data) > limit:
-              note = b"\n\n> Review truncated to fit the 65536-character GitHub limit; see the job log for the full review.\n"
+              note = b"\n\n> Review truncated to fit the 65536-character GitHub limit; the full review is in this model job log.\n"
               cut = data[: limit - len(note)]
               while cut and (cut[-1] & 0xC0) == 0x80:
                   cut = cut[:-1]
@@ -858,7 +872,7 @@ jobs:
           echo "Collecting multi-model review comments for run ${RUN_ID}"
           gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
             --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"<!-- gatellm-code-review:multi:${RUN_ID}:\"))) | {body}" \
-          | python3 -c '
+          | python3 -X utf8 -c '
           import sys, json, re, pathlib
           out = pathlib.Path("claude-reviews")
           n = 0
@@ -874,7 +888,7 @@ jobs:
               if slug in (".", ".."):
                   continue
               body = re.sub(r"^<!-- gatellm-code-review:multi:[^\n]*-->\n?", "", body)
-              (out / f"{slug}.md").write_text(body)
+              (out / f"{slug}.md").write_text(body, encoding="utf-8")
               n += 1
           print(f"collected {n} review comment(s)")
           '
@@ -909,13 +923,19 @@ jobs:
               repo,
               issue_number: prNumber,
             });
+            const runId = String(context.runId);
+            const currentLegMarker = `<!-- gatellm-code-review:multi:${runId}:`;
             const claudeComments = comments.filter(
               (c) =>
                 c.user.login.toLowerCase().includes('claude') ||
                 (c.user.login === 'github-actions[bot]' && c.body.startsWith('**Claude')) ||
                 // Comments posted by the dsh engine carry a hidden marker; fold
                 // them too so switching engines does not accumulate stale reviews.
-                (c.user.login === 'github-actions[bot]' && c.body.includes('<!-- gatellm-code-review')),
+                // Current-run leg comments stay visible until the summary posts,
+                // so a failed summary leaves the reviews readable.
+                (c.user.login === 'github-actions[bot]' &&
+                  c.body.includes('<!-- gatellm-code-review') &&
+                  !c.body.includes(currentLegMarker)),
             );
             for (const comment of claudeComments) {
               await github.graphql(
@@ -1139,7 +1159,8 @@ jobs:
 
             Final output requirements:
             - Post **exactly one** PR comment (run `gh pr comment` with the Bash tool); do not post multiple.
-            - The first line of the comment states this is a joint review summary from N models (list model names).
+            - The very first line of the comment must be this hidden marker: <!-- gatellm-code-review:summary:${{ github.run_id }} -->
+            - The first line after that marker states this is a joint review summary from N models (list model names).
             - Comment structure:
               - Opening line stating the list of models in the joint review
               - Merged and deduplicated findings analysis (with confidence annotations, ordered by severity)
@@ -1151,7 +1172,7 @@ jobs:
                 <summary>Original Review: <model-name></summary>
                 (Original content. Note: there must be a blank line between the <details> tag and the content for markdown to render correctly.)
                 </details>
-            - GitHub comment limit is 65536 characters: if the total original reviews are too large, proportionally truncate the collapsed-block content and note "Truncated; full content in the individual model comments"; the summary body and TODO list must not be truncated.
+            - GitHub comment limit is 65536 characters: if the total original reviews are too large, proportionally truncate the collapsed-block content and note "Truncated; the full review is in each model's job log"; the summary body and TODO list must not be truncated.
             - Do not perform any other PR operations beyond this one comment.
           claude_args: |
             --allowedTools "Read,Glob,mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh api:*)"
@@ -1169,12 +1190,27 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
-          echo "Deleting leg comments for run ${RUN_ID} (summary posted)"
+          summary_marker="<!-- gatellm-code-review:summary:${RUN_ID} -->"
+          summary_count=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"${summary_marker}\"))) | .id" \
+            | wc -l | tr -d ' ')
+          if [ "$summary_count" -eq 0 ]; then
+            echo "::warning::no summary marker found for run ${RUN_ID}; keeping per-leg review comments"
+            exit 0
+          fi
+          echo "Deleting leg comments for run ${RUN_ID} and older runs (summary posted)"
+          # Also remove markers from older runs: cancel-in-progress can cancel a
+          # run before its delete step, leaving raw reviews on the PR forever.
+          # Run IDs are monotonically increasing.
           gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"<!-- gatellm-code-review:multi:${RUN_ID}:\"))) | .id" \
-          | while IFS= read -r id; do
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"<!-- gatellm-code-review:multi:\"))) | \"\\(.id)\\t\\(.body | split(\"\\n\")[0])\"" \
+          | while IFS=$'\t' read -r id marker; do
               [ -n "$id" ] || continue
-              gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$id" || true
+              rid=$(printf '%s' "$marker" | sed -n 's/.*<!-- gatellm-code-review:multi:\([0-9][0-9]*\):.*/\1/p')
+              [ -n "$rid" ] || continue
+              if [ "$rid" -le "$RUN_ID" ]; then
+                gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$id" || true
+              fi
             done
 
       - name: Clean up dsh diagnostics (summarize)

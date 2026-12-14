@@ -36,7 +36,8 @@ REVIEW_PROMPT="${REVIEW_PROMPT:-}"
 [ -n "$REVIEW_LANGUAGE" ] || REVIEW_LANGUAGE="English"
 
 # Lets a later run identify (and collapse) comments this engine posted.
-HIDDEN_MARKER='<!-- gatellm-code-review:dsh -->'
+REVIEW_MARKER='<!-- gatellm-code-review:dsh -->'
+SUMMARY_MARKER="<!-- gatellm-code-review:summary:${GITHUB_RUN_ID:-unknown} -->"
 
 JQ_LAST_REVIEW='[.[] | select(.user.login == "github-actions[bot]")] | last | .body'
 JQ_USER_COMMENTS='[.[] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security")] | .[] | "--- User: \(.user.login) ---\n\(.body)"'
@@ -86,7 +87,7 @@ EOF
 Use the shell to run `gh pr comment` and leave your review as a comment on the PR.
 
 EOF
-  printf 'Start the comment body with this exact line so later runs can identify and collapse it:\n%s\n\n' "$HIDDEN_MARKER"
+  printf 'Start the comment body with this exact line so later runs can identify and collapse it:\n%s\n\n' "$REVIEW_MARKER"
 }
 
 print_summary_guidelines() {
@@ -97,7 +98,7 @@ Final output requirements:
 - Post **exactly one** PR comment (run `gh pr comment` with the shell); do not post multiple.
 - Start the comment body with this exact line so later runs can identify and collapse it:
 EOF
-  printf '%s\n' "$HIDDEN_MARKER"
+  printf '%s\n' "$SUMMARY_MARKER"
   cat <<'EOF'
 - The first line after that marker states this is a joint review summary from N models (list model names).
 - Comment structure:
@@ -111,7 +112,7 @@ EOF
     <summary>Original Review: <model-name></summary>
     (Original content. Note: there must be a blank line between the <details> tag and the content for markdown to render correctly.)
     </details>
-- GitHub comment limit is 65536 characters: if the total original reviews are too large, proportionally truncate the collapsed-block content and note "Truncated; full content in the individual model comments"; the summary body and TODO list must not be truncated.
+- GitHub comment limit is 65536 characters: if the total original reviews are too large, proportionally truncate the collapsed-block content and note "Truncated; the full review is in each model's job log"; the summary body and TODO list must not be truncated.
 - Do not perform any other PR operations beyond this one comment.
 EOF
 }
