@@ -550,10 +550,17 @@ runs:
       shell: bash
       env:
         EXEC_FILE: ${{ steps.review_1.outputs.execution_file }}
+        ANTHROPIC_SECRET: ${{ inputs.anthropic_api_key }}
+        GITHUB_SECRET: ${{ inputs.github_token }}
       run: |
         if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
-          echo "::group::Claude execution log (last 200 lines)"
-          tail -n 200 "$EXEC_FILE" || true
+          echo "::group::Claude execution log (last 200 lines, secrets redacted)"
+          text="$(cat "$EXEC_FILE")"
+          for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
+            [ -n "$value" ] || continue
+            text="${text//"$value"/***}"
+          done
+          printf '%s\n' "$text" | tail -n 200 || true
           echo "::endgroup::"
         fi
 

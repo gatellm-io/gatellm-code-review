@@ -1077,8 +1077,22 @@ if "steps.review_1.outputs.execution_file" not in workflow_text or \
    "steps.summarize_1.outputs.execution_file" not in workflow_text or \
    "steps.review_1.outputs.execution_file" not in action_text:
     fail("workflow/action: Claude execution logs are not echoed to the job log")
+elif workflow_text.count("ANTHROPIC_SECRET") < 2 or "ANTHROPIC_SECRET" not in action_text:
+    fail("workflow/action: echoed Claude logs are not redacted")
 else:
-    ok("workflow/action: Claude execution log tails reach the job log")
+    ok("workflow/action: execution log tails reach the job log with secrets redacted")
+
+run_sh_text = open(os.path.join(os.path.dirname(action), "scripts/engines/dsh/run.sh"), encoding="utf-8").read()
+if 'sed \'s/^/  /\' "$LOG_DIR/dump-config.txt"' not in run_sh_text or \
+   'sed \'s/^/  /\' "$LOG_DIR/stderr.log"' not in run_sh_text:
+    fail("dsh run.sh: echoed diagnostics are not indented against workflow commands")
+else:
+    ok("dsh run.sh: echoed diagnostics are indented")
+
+if "steps.plan.outputs.too_large != 'true'" not in workflow_text.split("Require python3 for the multi-model handoff")[1][:300]:
+    fail("workflow: python3 gate runs even when the PR is skipped as too large")
+else:
+    ok("workflow: python3 gate is skipped with an oversized PR")
 
 if '<!-- gatellm-code-review:summary:${{ github.run_id }} -->' not in workflow_text:
     fail("workflow: summarize prompt does not ask for the summary marker")

@@ -284,7 +284,7 @@ jobs:
       - name: Require python3 for the multi-model handoff
         # The comment handoff uses python3 for collection and truncation; fail
         # before fanning out instead of in every review leg.
-        if: steps.plan.outputs.mode == 'multi'
+        if: steps.plan.outputs.mode == 'multi' && steps.plan.outputs.too_large != 'true'
         shell: bash
         run: |
           command -v python3 >/dev/null 2>&1 \
@@ -686,10 +686,17 @@ jobs:
         shell: bash
         env:
           EXEC_FILE: ${{ steps.review_1.outputs.execution_file }}
+          ANTHROPIC_SECRET: ${{ env.ANTHROPIC_API_KEY }}
+          GITHUB_SECRET: ${{ github.token }}
         run: |
           if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
-            echo "::group::Claude execution log (last 200 lines)"
-            tail -n 200 "$EXEC_FILE" || true
+            echo "::group::Claude execution log (last 200 lines, secrets redacted)"
+            text="$(cat "$EXEC_FILE")"
+            for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
+              [ -n "$value" ] || continue
+              text="${text//"$value"/***}"
+            done
+            printf '%s\n' "$text" | tail -n 200 || true
             echo "::endgroup::"
           fi
 
@@ -1215,10 +1222,17 @@ jobs:
         shell: bash
         env:
           EXEC_FILE: ${{ steps.summarize_1.outputs.execution_file }}
+          ANTHROPIC_SECRET: ${{ env.ANTHROPIC_API_KEY }}
+          GITHUB_SECRET: ${{ github.token }}
         run: |
           if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
-            echo "::group::Claude summarize log (last 200 lines)"
-            tail -n 200 "$EXEC_FILE" || true
+            echo "::group::Claude summarize log (last 200 lines, secrets redacted)"
+            text="$(cat "$EXEC_FILE")"
+            for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
+              [ -n "$value" ] || continue
+              text="${text//"$value"/***}"
+            done
+            printf '%s\n' "$text" | tail -n 200 || true
             echo "::endgroup::"
           fi
 
