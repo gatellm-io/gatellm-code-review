@@ -292,6 +292,14 @@ jobs:
           command -v gh >/dev/null 2>&1 \
             || { echo "::error::the GitHub CLI (gh) is required for the multi-model PR-comment handoff"; exit 1; }
 
+      - name: Explain skipped multi-model review on forks
+        # Fork handoffs are blocked (read-only pull_request token, or dsh
+        # refusing forks); say so instead of silently producing no review.
+        if: steps.plan.outputs.mode == 'multi' && steps.plan.outputs.is_fork == 'true' && (steps.plan.outputs.engine == 'dsh' || github.event_name == 'pull_request')
+        shell: bash
+        run: |
+          echo "::notice::Multi-model review is skipped for this fork PR: the leg handoff needs a write token, or the dsh engine refuses forks. Select the single-model claude-code path if a review is required."
+
   review:
     needs: setup
     # Multi-model legs whose handoff is blocked (fork pull_request, or any dsh
@@ -782,6 +790,9 @@ jobs:
                 posted=true
                 break
               fi
+              # A retry after an ambiguous failure can post the same part
+              # twice; collection keys parts by number, so the duplicate is
+              # harmless and the newest copy wins.
               echo "::warning::comment post failed (attempt $attempt/3); retrying"
               sleep $((attempt * 5))
             done
@@ -971,7 +982,7 @@ jobs:
             exit 1
           }
           mkdir -p ./claude-reviews
-          COUNT=$(/usr/bin/find ./claude-reviews -name '*.md' 2>/dev/null | wc -l | tr -d ' ')
+          COUNT=$(find ./claude-reviews -name '*.md' 2>/dev/null | wc -l | tr -d ' ')
           echo "Collected $COUNT review file(s):"
           ls -la ./claude-reviews/ || true
           if [ "$COUNT" -eq 0 ]; then
@@ -1278,56 +1289,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          set -euo pipefail
-          command -v gh >/dev/null || {
-            echo "::error::the GitHub CLI (gh) is required to delete the leg comments"
-            exit 1
-          }
-          summary_marker="<!-- gatellm-code-review:summary:${RUN_ID}:${RUN_ATTEMPT} -->"
-          # A transient API failure here must not fail the job after the
-          # summary already posted: keep the leg comments and let the next run
-          # clean up.
-          if ! summary_count=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and ((.body | sub(\"^\\\\s+\"; \"\")) | startswith(\"${summary_marker}\"))) | .id" \
-            | wc -l | tr -d ' '); then
-            echo "::warning::could not verify the summary marker; keeping per-leg review comments"
-            exit 0
-          fi
-          if [ "$summary_count" -eq 0 ]; then
-            echo "::warning::no summary marker found for run ${RUN_ID}; keeping per-leg review comments"
-            exit 0
-          fi
-          echo "Deleting leg comments for run ${RUN_ID} (summary posted)"
-          # All attempts of this run: a partial re-run posts some legs at a
-          # newer attempt, and they are all superseded by the summary. Only
-          # this run's markers: concurrent runs keep theirs until their own
-          # summary. Legs left by cancelled/failed runs are collapsed by the
-          # minimize step, not deleted; that accepted accumulation is documented
-          # in the README.
-          #
-          # Resolve the IDs first, then delete: paginating while deleting shifts
-          # positions and can skip comments across a page boundary.
-          ids_file="$RUNNER_TEMP/leg-comment-ids-${RUN_ID}.txt"
-          if ! gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- gatellm-code-review:multi:${RUN_ID}:\"))) | .id" \
-            > "$ids_file"; then
-            echo "::warning::could not list leg comments; leaving them for the next run"
-            exit 0
-          fi
-          delete_failed=0
-          while IFS= read -r id; do
-            [ -n "$id" ] || continue
-            if ! gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$id"; then
-              delete_failed=$((delete_failed + 1))
-            fi
-          done < "$ids_file"
-          if [ "$delete_failed" -gt 0 ]; then
-            echo "::warning::failed to delete ${delete_failed} leg comment(s); the summary is retained and the next run's minimize step will fold them"
-          fi
+        run: bash ./.gatellm-code-review/scripts/delete-leg-comments.sh
 
       - name: Clean up dsh diagnostics (summarize)
         # The summarize leg's slug is `summary`.

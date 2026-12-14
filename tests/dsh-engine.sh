@@ -790,6 +790,37 @@ EXPECTED_MATRIX='[{"slug":"m0-a"},{"slug":"m1-b"}]' \
   "$PY" "$VERIFY" "$verify_dir" > "$tmpdir/out" 2>&1
 assert_eq "verify: all planned legs pass" 0 "$?"
 
+# The delete step is executable via a fake gh: only the summary-gated path may
+# delete, and it must use the IDs the listing returned.
+DELETE="$ROOT/scripts/delete-leg-comments.sh"
+fakebin="$tmpdir/fakebin"
+mkdir -p "$fakebin"
+cat > "$fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${GH_LOG:?}"
+case "$*" in
+  *"-X DELETE"*) exit 0 ;;
+  *"summary:"*) [ "${FAKE_SUMMARY:-1}" = "1" ] && printf '9001\n' ;;
+  *"multi:"*) printf '9002\n9003\n' ;;
+esac
+exit 0
+SH
+chmod +x "$fakebin/gh"
+: > "$tmpdir/gh.log"
+PATH="$fakebin:$PATH" GH_LOG="$tmpdir/gh.log" FAKE_SUMMARY=1 REPO=o/r PR_NUMBER=5 \
+  RUN_ID=77 RUN_ATTEMPT=2 RUNNER_TEMP="$tmpdir" bash "$DELETE" > "$tmpdir/out" 2>&1
+assert_eq "delete: a posted summary deletes the legs" 0 "$?"
+assert_eq "delete: exactly the listed IDs are deleted" 2 \
+  "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
+assert_contains "delete: the first leg is deleted" "$(cat "$tmpdir/gh.log")" "comments/9002"
+assert_contains "delete: the second leg is deleted" "$(cat "$tmpdir/gh.log")" "comments/9003"
+: > "$tmpdir/gh.log"
+PATH="$fakebin:$PATH" GH_LOG="$tmpdir/gh.log" FAKE_SUMMARY=0 REPO=o/r PR_NUMBER=5 \
+  RUN_ID=77 RUN_ATTEMPT=2 RUNNER_TEMP="$tmpdir" bash "$DELETE" > "$tmpdir/out" 2>&1
+assert_eq "delete: no summary keeps the legs" 0 "$?"
+assert_eq "delete: nothing is deleted without a summary" 0 \
+  "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
+
 EXPECTED_MATRIX='[{"slug":null}]' \
   "$PY" "$VERIFY" "$verify_dir" > "$tmpdir/out" 2>&1
 assert_eq "verify: a malformed matrix fails" 1 "$?"
@@ -1035,8 +1066,10 @@ elif "needs.setup.outputs.is_fork == 'true' && (needs.setup.outputs.engine == 'd
     fail("workflow: the summarize job is not gated on the blocked fork handoff")
 elif "!(needs.setup.outputs.mode == 'multi' && needs.setup.outputs.is_fork == 'true'" not in workflow_text:
     fail("workflow: the review matrix still runs for a blocked fork handoff")
+elif "Explain skipped multi-model review on forks" not in workflow_text:
+    fail("workflow: a blocked fork multi-model skip is silent")
 else:
-    ok("workflow: blocked fork handoffs skip review, posting and summary")
+    ok("workflow: blocked fork handoffs skip review and explain the skip")
 
 # The early-return paths must still fill is_fork (issue_comment payloads have no
 # head repo), or a dsh fork PR reaches summarize with zero artifacts.
@@ -1070,15 +1103,12 @@ for path in (action, workflow):
 
 # --- comment handoff: author-scoped, slug-validated, success-gated ----------
 author_filter = 'select(.user.login == \\"github-actions[bot]\\"'
-handoff_steps = {
-    "collect": next((b for _, _, n, b in workflow_steps if n == "Collect review comments"), ""),
-    "delete": next((b for _, _, n, b in workflow_steps if n == "Delete per-leg review comments"), ""),
-}
-missing_author_scope = [name for name, body in handoff_steps.items() if author_filter not in body]
-if missing_author_scope:
-    fail("workflow: steps missing the bot-author filter: " + ", ".join(missing_author_scope))
-elif handoff_steps["delete"].count(author_filter) < 2:
-    fail("workflow: the delete step's summary check and ID sweep are not both bot-scoped")
+delete_script = open(os.path.join(os.path.dirname(action), "scripts/delete-leg-comments.sh"), encoding="utf-8").read()
+collect_body = next((b for _, _, n, b in workflow_steps if n == "Collect review comments"), "")
+if author_filter not in collect_body:
+    fail("workflow: collection does not filter by bot author")
+elif delete_script.count(author_filter) < 2:
+    fail("delete: the summary check and ID sweep are not both bot-scoped")
 else:
     ok("workflow: collect and both delete queries filter by bot author")
 
@@ -1110,26 +1140,28 @@ if "always()" in delete_step:
     fail("workflow: leg comments are deleted on failure, losing the only review copy")
 elif "steps.summarize_1.outcome == 'success'" not in delete_step or "steps.summary_dsh.outcome == 'success'" not in delete_step:
     fail("workflow: leg-comment deletion is not gated on a successful summary")
-elif 'summary:${RUN_ID}:${RUN_ATTEMPT}' not in delete_step:
-    fail("workflow: the summary marker is not scoped to the run attempt")
-elif "gatellm-code-review:summary:" not in delete_step or 'summary_count' not in delete_step:
-    fail("workflow: leg-comment deletion does not verify that a summary marker was posted")
-elif 'sub(' not in delete_step:
-    fail("workflow: the summary marker is not matched tolerantly of leading whitespace")
-elif "multi:${RUN_ID}:" not in delete_step:
-    fail("workflow: leg-comment sweep is not limited to this run")
-elif ' -le "$RUN_ID"' in delete_step:
-    fail("workflow: sweep also touches older runs that may still be collecting their comments")
-elif "> \"$ids_file\"" not in delete_step or "done < \"$ids_file\"" not in delete_step:
-    fail("workflow: comment IDs are not resolved before deleting (pagination can skip IDs)")
-elif "delete_failed" not in delete_step:
-    fail("workflow: failed comment deletions are silent")
-elif "command -v gh" not in delete_step:
-    fail("workflow: deletion does not fail clearly when gh is missing")
-elif "fromdateiso8601" in delete_step:
-    fail("workflow: a wall-clock sweep can delete a concurrent run's leg comments")
+elif "delete-leg-comments.sh" not in delete_step:
+    fail("workflow: the delete step does not run the tested script")
+elif 'summary:${RUN_ID}:${RUN_ATTEMPT}' not in delete_script:
+    fail("delete: the summary marker is not scoped to the run attempt")
+elif "gatellm-code-review:summary:" not in delete_script or "summary_count" not in delete_script:
+    fail("delete: a summary marker is not verified before deleting")
+elif "sub(" not in delete_script:
+    fail("delete: the summary marker is not matched tolerantly of leading whitespace")
+elif "multi:${RUN_ID}:" not in delete_script:
+    fail("delete: the sweep is not limited to this run")
+elif ' -le "$RUN_ID"' in delete_script:
+    fail("delete: the sweep also touches older runs")
+elif '> "$ids_file"' not in delete_script or 'done < "$ids_file"' not in delete_script:
+    fail("delete: comment IDs are not resolved before deleting (pagination can skip IDs)")
+elif "delete_failed" not in delete_script:
+    fail("delete: failed comment deletions are silent")
+elif "command -v gh" not in delete_script:
+    fail("delete: deletion does not fail clearly when gh is missing")
+elif "fromdateiso8601" in delete_script:
+    fail("delete: a wall-clock sweep can delete a concurrent run's leg comments")
 else:
-    ok("workflow: only this run's attempts are deleted")
+    ok("workflow: deletion is gated, attempt-scoped and delegated to the tested script")
 
 if "steps.review_1.outputs.execution_file" not in workflow_text or \
    "steps.summarize_1.outputs.execution_file" not in workflow_text or \
@@ -1211,7 +1243,7 @@ elif 'startswith(\\"<!-- gatellm-code-review:multi:' not in workflow_text:
 else:
     ok("workflow: long reviews are chunked and markers are first-line matched")
 
-if 'startswith(\\"${summary_marker}' not in workflow_text:
+if 'startswith(\\"${summary_marker}' not in delete_script:
     fail("workflow: summary marker is not matched on the first line")
 else:
     ok("workflow: summary marker is matched on the first line")
