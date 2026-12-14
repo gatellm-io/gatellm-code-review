@@ -668,17 +668,20 @@ assert_eq "collect: a re-run leg is accepted" 0 "$?"
 assert_eq "collect: the highest attempt wins without mixing parts" "NEW" \
   "$(cat "$collect_dir/model-e.md")"
 
-# A newer attempt with a gap falls back to an older complete attempt.
+# A newer attempt with a gap fails rather than falling back to a stale review.
 printf '%s\n' \
   '{"body":"<!-- gatellm-code-review:multi:123:1:model-g:1/2 -->\nOLD-ONE"}' \
   '{"body":"<!-- gatellm-code-review:multi:123:1:model-g:2/2 -->\nOLD-TWO"}' \
   '{"body":"<!-- gatellm-code-review:multi:123:2:model-g:1/2 -->\nNEW-ONE"}' \
   | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
-assert_eq "collect: an incomplete newer attempt is tolerated" 0 "$?"
-assert_eq "collect: the newest complete attempt is used" "OLD-ONEOLD-TWO" \
-  "$(cat "$collect_dir/model-g.md")"
-assert_contains "collect: the fallback is announced" "$(cat "$tmpdir/out")" \
-  "using complete attempt 1"
+assert_eq "collect: an incomplete newest attempt fails" 1 "$?"
+assert_contains "collect: the newer attempt gap is reported" "$(cat "$tmpdir/out")" \
+  "missing review part(s) for model-g at attempt 2: 2"
+if [ -e "$collect_dir/model-g.md" ]; then
+  bad "collect: a stale attempt must not be written"
+else
+  ok "collect: a stale attempt is not written"
+fi
 
 # A post interrupted after part 2/3 must fail even though the observed max is 2.
 printf '%s\n' \
@@ -1218,8 +1221,10 @@ collect_step = next((b for _, _, n, b in steps(workflow, r"^  [A-Za-z0-9_-]+:$")
 for label, body in (("posting", post_step), ("collection", collect_step)):
     if "command -v python3" not in body:
         fail(f"workflow: the {label} step does not check for python3")
+    elif "command -v gh" not in body:
+        fail(f"workflow: the {label} step does not check for gh")
     else:
-        ok(f"workflow: the {label} step fails clearly when python3 is missing")
+        ok(f"workflow: the {label} step fails clearly when python3/gh is missing")
 if "for attempt in 1 2 3" not in post_step or "sleep $((attempt * 5))" not in post_step:
     fail("workflow: part posting is not retried on transient API failures")
 else:
@@ -1228,6 +1233,8 @@ if "./.gatellm-code-review/scripts/collect-review-comments.py ./claude-reviews" 
     fail("workflow: collection does not use the workflow repository's collector")
 elif "command -v gh" not in collect_step:
     fail("workflow: collection does not fail clearly when gh is missing")
+elif "rm -rf ./claude-reviews" not in collect_step:
+    fail("workflow: collection reuses tracked files from the caller checkout")
 else:
     ok("workflow: collection uses the tested collector and requires gh")
 

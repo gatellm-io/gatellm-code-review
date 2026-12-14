@@ -746,6 +746,10 @@ jobs:
             echo "::error::python3 is required for the multi-model handoff (chunked PR comments)"
             exit 1
           }
+          command -v gh >/dev/null || {
+            echo "::error::the GitHub CLI (gh) is required for the multi-model handoff (comment posting)"
+            exit 1
+          }
           # The review is model output influenced by PR content. Redact the
           # literal credentials before the body reaches the job log or a
           # publicly visible PR comment, then echo/post only the redacted file.
@@ -948,6 +952,7 @@ jobs:
             echo "::error::the GitHub CLI (gh) is required for the multi-model handoff (comment collection)"
             exit 1
           }
+          rm -rf ./claude-reviews
           mkdir -p ./claude-reviews
           echo "Collecting multi-model review comments for run ${RUN_ID}"
           gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
@@ -1217,7 +1222,7 @@ jobs:
             - Code snippets, technical terms, and file paths may remain in their original language
             - This is a mandatory requirement and must not be ignored
 
-            Below are the guidelines for this review; the **language requirement ({{ inputs.review_language || 'English' }}), TODO Fix List format, and Output formatting requirements apply equally to your summary comment**:
+            Below are the guidelines for this review; the **language requirement (${{ inputs.review_language || 'English' }}), TODO Fix List format, and Output formatting requirements apply equally to your summary comment**:
             <review-guidelines>
             ${{ inputs.prompt }}
             </review-guidelines>
