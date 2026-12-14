@@ -693,7 +693,9 @@ jobs:
           GITHUB_SECRET: ${{ github.token }}
         run: |
           if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
-            echo "::group::Claude execution log (last 200 lines, secrets redacted)"
+            echo "::group::Claude execution log (last 200 lines; literal secrets redacted)"
+            # Only the literal API key and token are replaced; encoded or
+            # transformed forms are not detected (unlike the dsh scrubber).
             text="$(tail -n 200 "$EXEC_FILE")"
             for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
               [ -n "$value" ] || continue
@@ -1230,7 +1232,9 @@ jobs:
           GITHUB_SECRET: ${{ github.token }}
         run: |
           if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
-            echo "::group::Claude summarize log (last 200 lines, secrets redacted)"
+            echo "::group::Claude summarize log (last 200 lines; literal secrets redacted)"
+            # Only the literal API key and token are replaced; encoded or
+            # transformed forms are not detected (unlike the dsh scrubber).
             text="$(tail -n 200 "$EXEC_FILE")"
             for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
               [ -n "$value" ] || continue
@@ -1270,8 +1274,9 @@ jobs:
           # All attempts of this run: a partial re-run posts some legs at a
           # newer attempt, and they are all superseded by the summary. Only
           # this run's markers: concurrent runs keep theirs until their own
-          # summary, and abandoned legs are folded by the minimize step (they
-          # can linger until the next run; documented as accepted).
+          # summary. Legs left by cancelled/failed runs are collapsed by the
+          # minimize step, not deleted; that accepted accumulation is documented
+          # in the README.
           #
           # Resolve the IDs first, then delete: paginating while deleting shifts
           # positions and can skip comments across a page boundary.

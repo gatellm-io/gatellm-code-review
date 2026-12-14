@@ -223,7 +223,7 @@ git push origin v1 --force
 
 The setup job decides the mode based on the parsed `models` count:
 
-- `models` parses to ≥2 → `mode=multi`: matrix parallel review; each leg posts its review as a PR comment carrying a hidden `<!-- gatellm-code-review:multi:<run_id>:<attempt>:<slug>[:<part>/<total>] -->` marker; the `summarize` job collects those bot-authored comments, merges, deduplicates, annotates confidence, posts one summary comment, then deletes the leg comments (only after the summary posted). Fork PRs skip multi-model review and the summary when the handoff cannot post: for `pull_request` runs (read-only token) and for the dsh engine on any fork. An `issue_comment` run from the base repository has a write token, so claude-code multi-model still works there; single-model claude-code review runs read-only on all forks. Leg comments left by a failed or cancelled run are folded by the next run's minimize step; they can linger until then, which is accepted.
+- `models` parses to ≥2 → `mode=multi`: matrix parallel review; each leg posts its review as a PR comment carrying a hidden `<!-- gatellm-code-review:multi:<run_id>:<attempt>:<slug>[:<part>/<total>] -->` marker; the `summarize` job collects those bot-authored comments, merges, deduplicates, annotates confidence, posts one summary comment, then deletes the leg comments (only after the summary posted). Fork PRs skip multi-model review and the summary when the handoff cannot post: for `pull_request` runs (read-only token) and for the dsh engine on any fork. An `issue_comment` run from the base repository has a write token, so claude-code multi-model still works there; single-model claude-code review runs read-only on all forks. Leg comments left by a failed or cancelled run are collapsed (hidden) by the next run's minimize step, not deleted; that accumulation is accepted.
 - `models` parses to ≤1 → `mode=single`: single-model review, posts a PR comment directly.
 
 > The composite action is always single-model mode, equivalent to `mode=single`.
@@ -307,7 +307,7 @@ See the `prompt` defaults in `action.yml` / the workflow file for full details.
 
 ### No artifacts
 
-Per org policy this action does not upload Actions artifacts. Multi-model handoff is the hidden-marker PR comment described in Behavior notes. Debugging evidence is the job log (engine stdout/stderr) and, until the summary posts, the per-leg PR comments themselves; a successful summary deletes the leg comments after merging them.
+Per org policy this action does not upload Actions artifacts. Multi-model handoff is the hidden-marker PR comment described in Behavior notes. Debugging evidence is the job log (engine stdout/stderr) and, until the summary posts, the per-leg PR comments themselves; a successful summary deletes the leg comments after merging them. Claude Code execution-log echoes replace the literal API key and GitHub token only; encoded or transformed forms are not detected.
 
 ## Local validation
 
