@@ -602,7 +602,8 @@ jobs:
       - name: Check workflow-repo checkout context
         # GHES does not expose job.workflow_repository / job.workflow_sha, and a
         # private copy cannot be fetched: fail with the reason instead of an
-        # opaque checkout error.
+        # opaque checkout error. Only runs when the scripts checkout runs.
+        if: matrix.engine == 'dsh' || needs.setup.outputs.mode == 'multi'
         shell: bash
         env:
           WF_REPO: ${{ job.workflow_repository }}

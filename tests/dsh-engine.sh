@@ -814,7 +814,6 @@ run_delete() { # name env...
   PATH="$fakebin:$PATH" GH_LOG="$tmpdir/gh.log" REPO=o/r PR_NUMBER=5 \
     RUN_ID=77 RUN_ATTEMPT=2 RUNNER_TEMP="$tmpdir" "$@" bash "$DELETE" > "$tmpdir/out" 2>&1
   echo "$?" > "$tmpdir/status"
-  rm -f "$tmpdir/summary-posted-77-2"
 }
 
 run_delete "summary marker" env FAKE_SUMMARY=1
@@ -823,14 +822,6 @@ assert_eq "delete: exactly the listed IDs are deleted" 2 \
   "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
 assert_contains "delete: the first leg is deleted" "$(cat "$tmpdir/gh.log")" "comments/9002"
 assert_contains "delete: the second leg is deleted" "$(cat "$tmpdir/gh.log")" "comments/9003"
-
-# A successful summarize step without an observed summary comment must not
-# delete the only copy of the reviews.
-: > "$tmpdir/summary-posted-77-2"
-run_delete "signal without comment" env FAKE_SUMMARY=0
-assert_eq "delete: a signal without a comment deletes nothing" 0 \
-  "$(grep -c -- '-X DELETE' "$tmpdir/gh.log" || true)"
-assert_eq "delete: a signal without a comment fails visibly" 1 "$(cat "$tmpdir/status")"
 
 run_delete "no summary" env FAKE_SUMMARY=0
 assert_eq "delete: a missing summary fails visibly" 1 "$(cat "$tmpdir/status")"
@@ -1186,6 +1177,12 @@ elif "summary-posted" in workflow_text:
     fail("workflow: deletion is gated on a signal instead of an observed summary")
 elif workflow_text.count("Check workflow-repo checkout context") < 2:
     fail("workflow: a missing job.workflow_* context reports an opaque checkout error")
+elif not any(
+    "matrix.engine == 'dsh'" in b
+    for _, _, n, b in workflow_steps
+    if n == "Check workflow-repo checkout context"
+):
+    fail("workflow: the review-job context check runs for single-model claude-code")
 elif "handoff_blocked: ${{ steps.plan.outputs.handoff_blocked }}" not in workflow_text:
     fail("workflow: the setup job does not expose handoff_blocked")
 elif not all(
