@@ -209,7 +209,7 @@ jobs:
             // run.sh refuses to run the dsh engine on a fork PR, and the
             // summarize job needs the same fact so a multi-model run made
             // entirely of skipped legs ends in a clean skip instead of running
-            // with zero artifacts. A `pull_request` payload carries the head
+            // with zero collected review comments. A `pull_request` payload carries the head
             // repo; an `issue_comment` payload does not, so that case is filled
             // from the API below — best effort on the early-return paths, so
             // they gain no hard dependency, and required on the size-check path
@@ -251,7 +251,7 @@ jobs:
             // The size check's PR fetch stays behind these early returns: neither
             // a manual rerun nor `max_lines: -1` gains a hard dependency on it.
             // The fork lookup is still filled best-effort so a dsh fork PR does
-            // not reach summarize with zero artifacts (issue_comment has no
+            // not reach summarize with zero collected review comments (issue_comment has no
             // head repo in its payload).
             const runAttempt = parseInt('${{ github.run_attempt }}');
             if (runAttempt > 1) {
@@ -942,6 +942,10 @@ jobs:
             echo "::error::python3 is required for the multi-model handoff (comment collection)"
             exit 1
           }
+          command -v gh >/dev/null || {
+            echo "::error::the GitHub CLI (gh) is required for the multi-model handoff (comment collection)"
+            exit 1
+          }
           mkdir -p ./claude-reviews
           echo "Collecting multi-model review comments for run ${RUN_ID}"
           gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
@@ -1272,6 +1276,10 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
+          command -v gh >/dev/null || {
+            echo "::error::the GitHub CLI (gh) is required to delete the leg comments"
+            exit 1
+          }
           summary_marker="<!-- gatellm-code-review:summary:${RUN_ID}:${RUN_ATTEMPT} -->"
           # A transient API failure here must not fail the job after the
           # summary already posted: keep the leg comments and let the next run

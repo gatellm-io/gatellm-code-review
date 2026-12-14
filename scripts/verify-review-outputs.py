@@ -16,14 +16,18 @@ def main(argv):
     out = pathlib.Path(argv[1] if len(argv) > 1 else "claude-reviews")
     try:
         matrix = json.loads(os.environ.get("EXPECTED_MATRIX") or "[]")
-    except json.JSONDecodeError as error:
+        if not isinstance(matrix, list):
+            raise ValueError("EXPECTED_MATRIX must be a JSON array")
+        slugs = []
+        for entry in matrix:
+            slug = entry["slug"] if isinstance(entry, dict) else None
+            if not isinstance(slug, str) or not slug:
+                raise ValueError(f"matrix entry without a slug: {entry!r}")
+            slugs.append(slug)
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
         print(f"::error::invalid EXPECTED_MATRIX: {error}", file=sys.stderr)
         return 1
-    missing = [
-        entry["slug"]
-        for entry in matrix
-        if not (out / f"{entry['slug']}.md").is_file()
-    ]
+    missing = [slug for slug in slugs if not (out / f"{slug}.md").is_file()]
     if missing:
         print(
             "::error::no review output collected for expected model leg(s): "

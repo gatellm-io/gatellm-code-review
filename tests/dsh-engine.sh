@@ -774,6 +774,12 @@ EXPECTED_MATRIX='[{"slug":"m0-a"},{"slug":"m1-b"}]' \
   "$PY" "$VERIFY" "$verify_dir" > "$tmpdir/out" 2>&1
 assert_eq "verify: all planned legs pass" 0 "$?"
 
+EXPECTED_MATRIX='[{"slug":null}]' \
+  "$PY" "$VERIFY" "$verify_dir" > "$tmpdir/out" 2>&1
+assert_eq "verify: a malformed matrix fails" 1 "$?"
+assert_contains "verify: the malformed matrix is reported" "$(cat "$tmpdir/out")" \
+  "invalid EXPECTED_MATRIX"
+
 # ==========================================================================
 echo "== GitHub wiring =="
 "$PY" - "$ROOT/action.yml" "$ROOT/.github/workflows/claude-auto-review.yml" <<'PY'
@@ -1095,6 +1101,8 @@ elif "> \"$ids_file\"" not in delete_step or "done < \"$ids_file\"" not in delet
     fail("workflow: comment IDs are not resolved before deleting (pagination can skip IDs)")
 elif "delete_failed" not in delete_step:
     fail("workflow: failed comment deletions are silent")
+elif "command -v gh" not in delete_step:
+    fail("workflow: deletion does not fail clearly when gh is missing")
 elif "fromdateiso8601" in delete_step:
     fail("workflow: a wall-clock sweep can delete a concurrent run's leg comments")
 else:
@@ -1198,8 +1206,10 @@ else:
     ok("workflow: each review part is retried before the leg fails")
 if "./.gatellm-code-review/scripts/collect-review-comments.py ./claude-reviews" not in collect_step:
     fail("workflow: collection does not use the workflow repository's collector")
+elif "command -v gh" not in collect_step:
+    fail("workflow: collection does not fail clearly when gh is missing")
 else:
-    ok("workflow: collection uses the workflow repository's collector")
+    ok("workflow: collection uses the tested collector and requires gh")
 
 verify_step = next((b for _, _, n, b in steps(workflow, r"^  [A-Za-z0-9_-]+:$") if n == "Verify review outputs"), "")
 if "needs.setup.outputs.matrix" not in verify_step or "verify-review-outputs.py" not in verify_step:
