@@ -710,6 +710,11 @@ if proc.returncode != 0:
 else:
     files = [pathlib.Path(p) for p in proc.stdout.split()]
     sizes = [p.stat().st_size for p in files]
+    mid_line = [
+        p.name
+        for p in files[:-1]
+        if not p.read_text(encoding="utf-8").endswith("\n")
+    ]
     lines = [
         json.dumps({"body": p.read_text(encoding="utf-8")}, ensure_ascii=False)
         for p in files
@@ -724,6 +729,8 @@ else:
     got = (out / "big.md").read_text(encoding="utf-8") if run.returncode == 0 else ""
     if len(files) < 2:
         print(f"test bug: {len(text)} chars produced one part")
+    elif mid_line:
+        print(f"parts split mid-line: {','.join(mid_line)}")
     elif max(sizes) >= 65536:
         print(f"part size {max(sizes)} reaches the 65536 limit")
     elif run.returncode != 0:
@@ -997,10 +1004,17 @@ for path in (action, workflow):
 
 # --- comment handoff: author-scoped, slug-validated, success-gated ----------
 author_filter = 'select(.user.login == \\"github-actions[bot]\\"'
-if workflow_text.count(author_filter) != 3:
-    fail(f"workflow: expected collect, summary check and delete to filter by bot author, found {workflow_text.count(author_filter)}")
+handoff_steps = {
+    "collect": next((b for _, _, n, b in workflow_steps if n == "Collect review comments"), ""),
+    "delete": next((b for _, _, n, b in workflow_steps if n == "Delete per-leg review comments"), ""),
+}
+missing_author_scope = [name for name, body in handoff_steps.items() if author_filter not in body]
+if missing_author_scope:
+    fail("workflow: steps missing the bot-author filter: " + ", ".join(missing_author_scope))
+elif handoff_steps["delete"].count(author_filter) < 2:
+    fail("workflow: the delete step's summary check and ID sweep are not both bot-scoped")
 else:
-    ok("workflow: collect/summary/delete only match bot-authored comments")
+    ok("workflow: collect and both delete queries filter by bot author")
 
 chunker_text = open(
     os.path.join(os.path.dirname(action), "scripts/chunk-review-comment.py"),
@@ -1032,14 +1046,25 @@ elif "steps.summarize_1.outcome == 'success'" not in delete_step or "steps.summa
     fail("workflow: leg-comment deletion is not gated on a successful summary")
 elif "gatellm-code-review:summary:" not in delete_step or 'summary_count' not in delete_step:
     fail("workflow: leg-comment deletion does not verify that a summary marker was posted")
+elif 'sub(' not in delete_step:
+    fail("workflow: the summary marker is not matched tolerantly of leading whitespace")
 elif "multi:${RUN_ID}:" not in delete_step:
     fail("workflow: leg-comment sweep is not limited to this run")
 elif ' -le "$RUN_ID"' in delete_step:
     fail("workflow: sweep also touches older runs that may still be collecting their comments")
 elif "> \"$ids_file\"" not in delete_step or "done < \"$ids_file\"" not in delete_step:
     fail("workflow: comment IDs are not resolved before deleting (pagination can skip IDs)")
+elif "fromdateiso8601" not in delete_step or "3600" not in delete_step:
+    fail("workflow: stale leg comments from failed runs are never swept")
 else:
-    ok("workflow: all attempts of this run are listed first, then deleted")
+    ok("workflow: this run's legs and markers older than an hour are deleted")
+
+if "steps.review_1.outputs.execution_file" not in workflow_text or \
+   "steps.summarize_1.outputs.execution_file" not in workflow_text or \
+   "steps.review_1.outputs.execution_file" not in action_text:
+    fail("workflow/action: Claude execution logs are not echoed to the job log")
+else:
+    ok("workflow/action: Claude execution log tails reach the job log")
 
 if '<!-- gatellm-code-review:summary:${{ github.run_id }} -->' not in workflow_text:
     fail("workflow: summarize prompt does not ask for the summary marker")

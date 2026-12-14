@@ -15,16 +15,34 @@ LIMIT = 60000
 
 
 def split_parts(text, limit=LIMIT):
-    parts, current, used = [], [], 0
-    for ch in text:
-        width = len(ch.encode("utf-8"))
-        if used + width > limit:
-            parts.append("".join(current))
-            current, used = [], 0
-        current.append(ch)
-        used += width
-    parts.append("".join(current))
-    return parts
+    """Split on UTF-8 byte limits, preferring the last newline before the cut."""
+    parts = []
+    remaining = text
+    while True:
+        used = 0
+        cut = 0
+        for ch in remaining:
+            width = len(ch.encode("utf-8"))
+            if used + width > limit:
+                break
+            used += width
+            cut += 1
+        if cut >= len(remaining):
+            parts.append(remaining)
+            break
+        head = remaining[:cut]
+        # Keep fenced blocks, tables and lines intact where possible; only an
+        # overlong single line falls back to a hard byte split.
+        newline = head.rfind("\n")
+        if newline > 0:
+            parts.append(remaining[: newline + 1])
+            remaining = remaining[newline + 1 :]
+        else:
+            parts.append(head)
+            remaining = remaining[cut:]
+        if not remaining:
+            break
+    return parts or [""]
 
 
 def main(argv):

@@ -679,6 +679,20 @@ jobs:
         shell: bash
         run: rm -rf /tmp/dsh-execution-output-${{ matrix.slug }}-${{ github.run_id }}-attempt*
 
+      - name: Echo Claude execution log tail
+        # No artifacts: echo a bounded tail of the engine transcript so a
+        # failed or incorrect review stays diagnosable from the job log.
+        if: always() && matrix.engine == 'claude-code'
+        shell: bash
+        env:
+          EXEC_FILE: ${{ steps.review_1.outputs.execution_file }}
+        run: |
+          if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
+            echo "::group::Claude execution log (last 200 lines)"
+            tail -n 200 "$EXEC_FILE" || true
+            echo "::endgroup::"
+          fi
+
       - name: Package review output
         # A leg the dsh engine skipped (fork PR) has no review by design: skip
         # packaging too, so no "no output" placeholder becomes a fake result.
@@ -1205,6 +1219,19 @@ jobs:
             --allowedTools "Read,Glob,mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh api:*),Bash(jq:*)"
             ${{ needs.setup.outputs.summary_model != '' && format('--model {0}', needs.setup.outputs.summary_model) || '' }}
 
+      - name: Echo Claude execution log tail (summary)
+        # No artifacts: echo a bounded tail of the summarize transcript.
+        if: always() && needs.setup.outputs.engine == 'claude-code'
+        shell: bash
+        env:
+          EXEC_FILE: ${{ steps.summarize_1.outputs.execution_file }}
+        run: |
+          if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
+            echo "::group::Claude summarize log (last 200 lines)"
+            tail -n 200 "$EXEC_FILE" || true
+            echo "::endgroup::"
+          fi
+
       - name: Delete per-leg review comments
         # Only after the merged summary actually posted: the leg comments are the
         # only copy of each model's review now that artifacts are gone, so a failed
@@ -1222,7 +1249,7 @@ jobs:
           # summary already posted: keep the leg comments and let the next run
           # clean up.
           if ! summary_count=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${summary_marker}\"))) | .id" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and ((.body | sub(\"^\\\\s+\"; \"\")) | startswith(\"${summary_marker}\"))) | .id" \
             | wc -l | tr -d ' '); then
             echo "::warning::could not verify the summary marker; keeping per-leg review comments"
             exit 0
@@ -1233,17 +1260,17 @@ jobs:
           fi
           echo "Deleting leg comments for run ${RUN_ID} (summary posted)"
           # All attempts of this run: a partial re-run posts some legs at a
-          # newer attempt, and they are all superseded by the summary. Only
-          # this run's markers: pull_request and issue_comment runs use
-          # different concurrency groups, so an older run id can still be in
-          # flight and must keep its comments until it collects them. Stale legs
-          # from cancelled/failed runs are folded away by the minimize step.
+          # newer attempt, and they are all superseded by the summary. Also
+          # sweep markers older than an hour: no in-flight run can still be
+          # collecting them, so comments left by failed/cancelled runs do not
+          # accumulate forever. Newer runs keep their comments (their own
+          # concurrency group may still be active).
           #
           # Resolve the IDs first, then delete: paginating while deleting shifts
           # positions and can skip comments across a page boundary.
           ids_file="$RUNNER_TEMP/leg-comment-ids-${RUN_ID}.txt"
           if ! gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- gatellm-code-review:multi:${RUN_ID}:\"))) | .id" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and ((.body | startswith(\"<!-- gatellm-code-review:multi:${RUN_ID}:\")) or ((.body | startswith(\"<!-- gatellm-code-review:multi:\")) and ((.created_at | fromdateiso8601) < (now - 3600))))) | .id" \
             > "$ids_file"; then
             echo "::warning::could not list leg comments; leaving them for the next run"
             exit 0

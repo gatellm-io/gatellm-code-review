@@ -544,6 +544,19 @@ runs:
           --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh api:*),Bash(gh pr checks:*),Bash(gh repo view:*),Bash(jq:*)"
           --model ${{ inputs.model }}
 
+    - name: Echo Claude execution log tail
+      # No artifacts: echo a bounded tail so a failed review stays diagnosable.
+      if: always() && steps.engine.outputs.engine == 'claude-code'
+      shell: bash
+      env:
+        EXEC_FILE: ${{ steps.review_1.outputs.execution_file }}
+      run: |
+        if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
+          echo "::group::Claude execution log (last 200 lines)"
+          tail -n 200 "$EXEC_FILE" || true
+          echo "::endgroup::"
+        fi
+
     - name: Clean up dsh diagnostics
       # On a reused self-hosted runner the session
       # transcript must not accumulate under /tmp between runs. Scoped to this
