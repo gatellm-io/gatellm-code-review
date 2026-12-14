@@ -1177,10 +1177,9 @@ elif "summary-posted" in workflow_text:
     fail("workflow: deletion is gated on a signal instead of an observed summary")
 elif workflow_text.count("Check workflow-repo checkout context") < 2:
     fail("workflow: a missing job.workflow_* context reports an opaque checkout error")
-elif not any(
-    "matrix.engine == 'dsh'" in b
-    for _, _, n, b in workflow_steps
-    if n == "Check workflow-repo checkout context"
+elif "if: matrix.engine == 'dsh' || needs.setup.outputs.mode == 'multi'" not in next(
+    (b for j, _, n, b in workflow_steps if j == "review:" and n == "Check workflow-repo checkout context"),
+    "",
 ):
     fail("workflow: the review-job context check runs for single-model claude-code")
 elif "handoff_blocked: ${{ steps.plan.outputs.handoff_blocked }}" not in workflow_text:
