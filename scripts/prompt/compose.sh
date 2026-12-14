@@ -7,7 +7,7 @@
 # Single-model Claude Code keeps its prompt inline in the YAML, so GHES users
 # never need this repository's source checked out. Multi-model review does need
 # it: the summarize job checks the workflow repository out for the comment
-# collector (see README "GitHub Enterprise Server").
+# collector (see README "Runner requirements").
 #
 # Environment (all values arrive through `env:`, never through shell
 # interpolation, so a prompt or a PR title cannot inject commands):
