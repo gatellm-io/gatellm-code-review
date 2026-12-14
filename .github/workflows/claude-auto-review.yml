@@ -1215,7 +1215,7 @@ jobs:
 
             Final output requirements:
             - Post **exactly one** PR comment (run `gh pr comment` with the Bash tool); do not post multiple.
-            - The very first line of the comment must be this hidden marker: <!-- gatellm-code-review:summary:${{ github.run_id }} -->
+            - The very first line of the comment must be this hidden marker: <!-- gatellm-code-review:summary:${{ github.run_id }}:${{ github.run_attempt }} -->
             - The first line after that marker states this is a joint review summary from N models (list model names).
             - Comment structure:
               - Opening line stating the list of models in the joint review
@@ -1266,9 +1266,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          summary_marker="<!-- gatellm-code-review:summary:${RUN_ID} -->"
+          summary_marker="<!-- gatellm-code-review:summary:${RUN_ID}:${RUN_ATTEMPT} -->"
           # A transient API failure here must not fail the job after the
           # summary already posted: keep the leg comments and let the next run
           # clean up.

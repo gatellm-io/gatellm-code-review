@@ -39,7 +39,7 @@ REVIEW_PROMPT="${REVIEW_PROMPT:-}"
 
 # Lets a later run identify (and collapse) comments this engine posted.
 REVIEW_MARKER='<!-- gatellm-code-review:dsh -->'
-SUMMARY_MARKER="<!-- gatellm-code-review:summary:${GITHUB_RUN_ID:-unknown} -->"
+SUMMARY_MARKER="<!-- gatellm-code-review:summary:${GITHUB_RUN_ID:-unknown}:${GITHUB_RUN_ATTEMPT:-1} -->"
 
 JQ_LAST_REVIEW='[.[][] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- gatellm-code-review:multi:") | not))] | last | .body'
 JQ_USER_COMMENTS='[.[] | select(.user.login != "github-actions[bot]" and (.user.login | test("claude"; "i") | not) and .user.login != "cycode-security")] | .[] | "--- User: \(.user.login) ---\n\(.body)"'

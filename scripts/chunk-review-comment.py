@@ -59,10 +59,10 @@ def main(argv):
     paths = []
     for i, part in enumerate(parts, 1):
         p = pathlib.Path(f"{base}-{i}.md")
-        p.write_text(
-            f"<!-- gatellm-code-review:multi:{run_id}:{attempt}:{slug}:{i}/{total} -->\n{part}",
-            encoding="utf-8",
-        )
+        with p.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(
+                f"<!-- gatellm-code-review:multi:{run_id}:{attempt}:{slug}:{i}/{total} -->\n{part}"
+            )
         paths.append(str(p))
     print("\n".join(paths))
     return 0

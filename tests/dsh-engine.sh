@@ -689,6 +689,13 @@ assert_eq "collect: a declared total that was not reached fails" 1 "$?"
 assert_contains "collect: the unposted tail is reported" "$(cat "$tmpdir/out")" \
   "missing review part(s) for model-f at attempt 1: 3"
 
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-h:1001/1001 -->\nHUGE"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: an out-of-range part marker fails" 1 "$?"
+assert_contains "collect: the invalid marker is reported" "$(cat "$tmpdir/out")" \
+  "invalid review part marker for model-h"
+
 # Round-trip through the real chunker and the real collector. The chunker
 # splits on UTF-8 bytes, so every posted body stays under GitHub's 65536
 # (UTF-8 bytes >= characters) and rejoins byte-for-byte.
@@ -1062,6 +1069,8 @@ if "always()" in delete_step:
     fail("workflow: leg comments are deleted on failure, losing the only review copy")
 elif "steps.summarize_1.outcome == 'success'" not in delete_step or "steps.summary_dsh.outcome == 'success'" not in delete_step:
     fail("workflow: leg-comment deletion is not gated on a successful summary")
+elif 'summary:${RUN_ID}:${RUN_ATTEMPT}' not in delete_step:
+    fail("workflow: the summary marker is not scoped to the run attempt")
 elif "gatellm-code-review:summary:" not in delete_step or 'summary_count' not in delete_step:
     fail("workflow: leg-comment deletion does not verify that a summary marker was posted")
 elif 'sub(' not in delete_step:
@@ -1107,9 +1116,9 @@ elif "steps.plan.outputs.is_fork == 'true'" not in python3_gate:
 else:
     ok("workflow: python3 gate skips oversized PRs and blocked fork handoffs")
 
-if '<!-- gatellm-code-review:summary:${{ github.run_id }} -->' not in workflow_text:
+if '<!-- gatellm-code-review:summary:${{ github.run_id }}:${{ github.run_attempt }} -->' not in workflow_text:
     fail("workflow: summarize prompt does not ask for the summary marker")
-elif 'gatellm-code-review:summary:' not in open(os.path.join(os.path.dirname(action), "scripts/prompt/compose.sh"), encoding="utf-8").read():
+elif 'GITHUB_RUN_ATTEMPT' not in open(os.path.join(os.path.dirname(action), "scripts/prompt/compose.sh"), encoding="utf-8").read():
     fail("scripts/prompt/compose.sh: dsh summarize prompt lacks the summary marker")
 else:
     ok("workflow/prompt: both summarize engines emit the summary marker")

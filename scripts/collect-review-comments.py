@@ -24,6 +24,7 @@ MARKER = re.compile(
     r"([A-Za-z0-9][A-Za-z0-9._-]*)(?::(\d+)(?:/(\d+))?)? -->"
 )
 STRIP = re.compile(r"^<!-- gatellm-code-review:multi:[^\n]*-->\n?")
+MAX_PARTS = 1000
 
 
 def collect(lines, out_dir):
@@ -31,6 +32,7 @@ def collect(lines, out_dir):
     out.mkdir(parents=True, exist_ok=True)
     # slug -> attempt -> part -> (body, declared_total)
     collected = {}
+    invalid = 0
     for line in lines:
         line = line.strip()
         if not line:
@@ -44,6 +46,20 @@ def collect(lines, out_dir):
             continue
         part = int(m.group(3) or 1)
         total = int(m.group(4)) if m.group(4) else None
+        # A marker is model-adjacent input: bound the numbers before they size
+        # an allocation or a loop.
+        if (
+            part < 1
+            or part > MAX_PARTS
+            or (total is not None and (total < 1 or total > MAX_PARTS or part > total))
+        ):
+            print(
+                f"::error::invalid review part marker for {slug}: "
+                f"part={part} total={total}",
+                file=sys.stderr,
+            )
+            invalid += 1
+            continue
         collected.setdefault(slug, {}).setdefault(attempt, {})[part] = (
             STRIP.sub("", body),
             total,
@@ -80,7 +96,8 @@ def collect(lines, out_dir):
                 file=sys.stderr,
             )
         text = "".join(parts[i] for i in sorted(parts))
-        (out / f"{slug}.md").write_text(text, encoding="utf-8")
+        with (out / f"{slug}.md").open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
 
     for slug, attempt, absent in missing:
         print(
@@ -92,7 +109,7 @@ def collect(lines, out_dir):
         f"collected {len(collected) - len(missing)} review file(s) from "
         f"{sum(len(p) for a in collected.values() for p in a.values())} comment(s)"
     )
-    return 1 if missing else 0
+    return 1 if missing or invalid else 0
 
 
 if __name__ == "__main__":
