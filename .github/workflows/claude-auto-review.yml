@@ -284,7 +284,7 @@ jobs:
       - name: Require python3 for the multi-model handoff
         # The comment handoff uses python3 for collection and truncation; fail
         # before fanning out instead of in every review leg.
-        if: steps.plan.outputs.mode == 'multi' && steps.plan.outputs.too_large != 'true'
+        if: steps.plan.outputs.mode == 'multi' && steps.plan.outputs.too_large != 'true' && !(steps.plan.outputs.is_fork == 'true' && (steps.plan.outputs.engine == 'dsh' || github.event_name == 'pull_request'))
         shell: bash
         run: |
           command -v python3 >/dev/null 2>&1 \

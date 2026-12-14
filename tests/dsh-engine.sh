@@ -1095,10 +1095,13 @@ if 'sed \'s/^/  /\' "$LOG_DIR/dump-config.txt"' not in run_sh_text or \
 else:
     ok("dsh run.sh: echoed diagnostics are indented")
 
-if "steps.plan.outputs.too_large != 'true'" not in workflow_text.split("Require python3 for the multi-model handoff")[1][:300]:
+python3_gate = workflow_text.split("Require python3 for the multi-model handoff")[1][:400]
+if "steps.plan.outputs.too_large != 'true'" not in python3_gate:
     fail("workflow: python3 gate runs even when the PR is skipped as too large")
+elif "steps.plan.outputs.is_fork == 'true'" not in python3_gate:
+    fail("workflow: python3 gate runs for a blocked fork handoff")
 else:
-    ok("workflow: python3 gate is skipped with an oversized PR")
+    ok("workflow: python3 gate skips oversized PRs and blocked fork handoffs")
 
 if '<!-- gatellm-code-review:summary:${{ github.run_id }} -->' not in workflow_text:
     fail("workflow: summarize prompt does not ask for the summary marker")
