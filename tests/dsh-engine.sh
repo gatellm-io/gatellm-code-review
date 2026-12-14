@@ -924,6 +924,26 @@ if "currentLegMarker" not in workflow_text:
 else:
     ok("workflow: minimize step leaves current-run leg comments visible until the summary")
 
+compose_text = open("scripts/prompt/compose.sh").read()
+if 'contains("<!-- gatellm-code-review:multi:") | not' not in workflow_text:
+    fail("workflow: last-review query can pick up sibling multi-model leg comments")
+elif 'contains("<!-- gatellm-code-review:multi:") | not' not in compose_text:
+    fail("scripts/prompt/compose.sh: last-review query can pick up sibling leg comments")
+else:
+    ok("workflow/prompt: last-review query excludes multi-model leg comments")
+
+if "review-comment-$SLUG.parts" not in workflow_text or "f\"{base}-{i}.md\"" not in workflow_text:
+    fail("workflow: long reviews are not chunked across marker comments")
+elif 'startswith(\\"<!-- gatellm-code-review:multi:' not in workflow_text:
+    fail("workflow: leg markers are not matched on the first line")
+else:
+    ok("workflow: long reviews are chunked and markers are first-line matched")
+
+if 'startswith(\\"${summary_marker}' not in workflow_text:
+    fail("workflow: summary marker is not matched on the first line")
+else:
+    ok("workflow: summary marker is matched on the first line")
+
 if "Relocate execution log" in workflow_text or "Relocate execution log" in action_text:
     fail("workflow/action: dead execution-log relocation step still present")
 elif "Upload execution log" in action_text or "Upload review artifact" in action_text:
