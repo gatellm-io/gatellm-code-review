@@ -112,7 +112,7 @@ EOF
     <summary>Original Review: <model-name></summary>
     (Original content. Note: there must be a blank line between the <details> tag and the content for markdown to render correctly.)
     </details>
-- GitHub comment limit is 65536 characters: if the total original reviews are too large, proportionally truncate the collapsed-block content and note "Truncated to fit the comment limit; the full review is in the individual model comments"; the summary body and TODO list must not be truncated.
+- GitHub comment limit is 65536 characters: if the total original reviews are too large, proportionally truncate the collapsed-block content and note "Truncated to fit the comment limit; the full per-model reviews are in the review run's job logs"; the summary body and TODO list must not be truncated.
 - Do not perform any other PR operations beyond this one comment.
 EOF
 }

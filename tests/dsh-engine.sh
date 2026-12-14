@@ -626,20 +626,28 @@ assert_contains "run: the oversized prompt explains the limit" "$(cat "$tmpdir/o
 COLLECT="$ROOT/scripts/collect-review-comments.py"
 collect_dir="$tmpdir/collect-ok"
 printf '%s\n' \
-  '{"body":"<!-- gatellm-code-review:multi:123:model-b:2 -->\nSECOND"}' \
-  '{"body":"<!-- gatellm-code-review:multi:123:model-b:1 -->\nFIRST"}' \
-  '{"body":"<!-- gatellm-code-review:multi:123:model-a -->\nONLY"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-b:2 -->\nSECOND"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-b:1 -->\nFIRST"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-a -->\nONLY"}' \
   | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
 assert_eq "collect: out-of-order parts are accepted" 0 "$?"
 assert_eq "collect: parts are stitched in numeric order" "FIRSTSECOND" \
   "$(cat "$collect_dir/model-b.md")"
 assert_eq "collect: a single-part review keeps its body" "ONLY" \
   "$(cat "$collect_dir/model-a.md")"
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:model-d -->\nOLD"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+if [ -e "$collect_dir/model-d.md" ]; then
+  bad "collect: an attempt-less marker must be ignored"
+else
+  ok "collect: an attempt-less marker is ignored"
+fi
 
 collect_dir="$tmpdir/collect-gap"
 printf '%s\n' \
-  '{"body":"<!-- gatellm-code-review:multi:123:model-c:1 -->\nFIRST"}' \
-  '{"body":"<!-- gatellm-code-review:multi:123:model-c:3 -->\nTHIRD"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-c:1 -->\nFIRST"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-c:3 -->\nTHIRD"}' \
   | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
 assert_eq "collect: a missing middle part fails the step" 1 "$?"
 assert_contains "collect: the gap is reported" "$(cat "$tmpdir/out")" \
@@ -918,10 +926,10 @@ if workflow_text.count(author_filter) != 3:
 else:
     ok("workflow: collect/summary/delete only match bot-authored comments")
 
-if "multi:${RUN_ID}:" not in workflow_text:
-    fail("workflow: run id is not interpolated from the shell into the jq filter")
+if "multi:${RUN_ID}:${RUN_ATTEMPT}:" not in workflow_text:
+    fail("workflow: run id + attempt are not interpolated into the marker filters")
 else:
-    ok("workflow: run id is interpolated, not read from jq env")
+    ok("workflow: markers are scoped to the run id and attempt")
 
 collector_text = open(os.path.join(os.path.dirname(action), "scripts/collect-review-comments.py"), encoding="utf-8").read()
 if "[A-Za-z0-9][A-Za-z0-9._-]*" not in collector_text:
@@ -936,12 +944,14 @@ elif "steps.summarize_1.outcome == 'success'" not in delete_step or "steps.summa
     fail("workflow: leg-comment deletion is not gated on a successful summary")
 elif "gatellm-code-review:summary:" not in delete_step or 'summary_count' not in delete_step:
     fail("workflow: leg-comment deletion does not verify that a summary marker was posted")
-elif '[ "$rid" -eq "$RUN_ID" ]' not in delete_step:
-    fail("workflow: leg-comment sweep is not limited to the run that posted the summary")
-elif '[ "$rid" -le "$RUN_ID" ]' in delete_step:
+elif "multi:${RUN_ID}:${RUN_ATTEMPT}:" not in delete_step:
+    fail("workflow: leg-comment sweep is not limited to this run+attempt")
+elif ' -le "$RUN_ID"' in delete_step:
     fail("workflow: sweep also touches older runs that may still be collecting their comments")
+elif "> \"$ids_file\"" not in delete_step or "done < \"$ids_file\"" not in delete_step:
+    fail("workflow: comment IDs are not resolved before deleting (pagination can skip IDs)")
 else:
-    ok("workflow: leg comments are deleted only after this run's summary marker posts")
+    ok("workflow: leg comments for this run+attempt are listed first, then deleted")
 
 if '<!-- gatellm-code-review:summary:${{ github.run_id }} -->' not in workflow_text:
     fail("workflow: summarize prompt does not ask for the summary marker")
@@ -986,10 +996,21 @@ if "for attempt in 1 2 3" not in post_step or "sleep $((attempt * 5))" not in po
     fail("workflow: part posting is not retried on transient API failures")
 else:
     ok("workflow: each review part is retried before the leg fails")
-if "scripts/collect-review-comments.py ./claude-reviews" not in collect_step:
-    fail("workflow: collection does not use the stitched, gap-checking collector")
+if "./.gatellm-code-review/scripts/collect-review-comments.py ./claude-reviews" not in collect_step:
+    fail("workflow: collection does not use the workflow repository's collector")
 else:
-    ok("workflow: collection uses the tested collector script")
+    ok("workflow: collection uses the workflow repository's collector")
+
+verify_step = next((b for _, _, n, b in steps(workflow, r"^  [A-Za-z0-9_-]+:$") if n == "Verify review outputs"), "")
+if "needs.setup.outputs.matrix" not in verify_step or "EXPECTED_MATRIX" not in verify_step:
+    fail("workflow: verify does not fail when an expected model leg is missing")
+else:
+    ok("workflow: verify fails when an expected model leg posted nothing")
+
+if "sed 's/^/  /' \"review-output/$SLUG.md\"" not in post_step:
+    fail("workflow: raw model output is echoed into the log as workflow-command input")
+else:
+    ok("workflow: echoed review output is indented, not executed as commands")
 
 if "Relocate execution log" in workflow_text or "Relocate execution log" in action_text:
     fail("workflow/action: dead execution-log relocation step still present")

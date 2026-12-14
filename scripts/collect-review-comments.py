@@ -12,7 +12,7 @@ import re
 import sys
 
 MARKER = re.compile(
-    r"<!-- gatellm-code-review:multi:[^:]+:"
+    r"<!-- gatellm-code-review:multi:[^:]+:\d+:"
     r"([A-Za-z0-9][A-Za-z0-9._-]*)(?::(\d+))? -->"
 )
 STRIP = re.compile(r"^<!-- gatellm-code-review:multi:[^\n]*-->\n?")
