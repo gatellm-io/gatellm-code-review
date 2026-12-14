@@ -1083,7 +1083,9 @@ if "steps.review_1.outputs.execution_file" not in workflow_text or \
     fail("workflow/action: Claude execution logs are not echoed to the job log")
 elif workflow_text.count("ANTHROPIC_SECRET") < 2 or "ANTHROPIC_SECRET" not in action_text:
     fail("workflow/action: echoed Claude logs are not redacted")
-elif workflow_text.count("tail -n 200 | sed 's/^/  /'") < 2 or "tail -n 200 | sed 's/^/  /'" not in action_text:
+elif workflow_text.count('text="$(tail -n 200 "$EXEC_FILE")"') < 2 or 'text="$(tail -n 200 "$EXEC_FILE")"' not in action_text:
+    fail("workflow/action: the echoed log is read in full before tailing")
+elif workflow_text.count("| sed 's/^/  /'") < 2 or "| sed 's/^/  /'" not in action_text:
     fail("workflow/action: echoed Claude logs are not indented against workflow commands")
 else:
     ok("workflow/action: execution log tails are redacted and indented")

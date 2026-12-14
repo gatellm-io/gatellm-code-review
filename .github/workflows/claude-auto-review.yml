@@ -694,12 +694,12 @@ jobs:
         run: |
           if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
             echo "::group::Claude execution log (last 200 lines, secrets redacted)"
-            text="$(cat "$EXEC_FILE")"
+            text="$(tail -n 200 "$EXEC_FILE")"
             for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
               [ -n "$value" ] || continue
               text="${text//"$value"/***}"
             done
-            printf '%s\n' "$text" | tail -n 200 | sed 's/^/  /' || true
+            printf '%s\n' "$text" | sed 's/^/  /' || true
             echo "::endgroup::"
           fi
 
@@ -1231,12 +1231,12 @@ jobs:
         run: |
           if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then
             echo "::group::Claude summarize log (last 200 lines, secrets redacted)"
-            text="$(cat "$EXEC_FILE")"
+            text="$(tail -n 200 "$EXEC_FILE")"
             for value in "${ANTHROPIC_SECRET:-}" "${GITHUB_SECRET:-}"; do
               [ -n "$value" ] || continue
               text="${text//"$value"/***}"
             done
-            printf '%s\n' "$text" | tail -n 200 | sed 's/^/  /' || true
+            printf '%s\n' "$text" | sed 's/^/  /' || true
             echo "::endgroup::"
           fi
 
