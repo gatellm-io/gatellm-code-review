@@ -424,11 +424,17 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const prNumber = context.payload.pull_request?.number ?? context.payload.issue?.number;
-            const { data: comments } = await github.rest.issues.listComments({
-              owner,
-              repo,
-              issue_number: prNumber,
-            });
+            // Paginate: the comment handoff adds several comments per run, so a
+            // busy PR quickly exceeds the unpaginated 30-comment default.
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              {
+                owner,
+                repo,
+                issue_number: prNumber,
+                per_page: 100,
+              },
+            );
             const claudeComments = comments.filter(
               (c) =>
                 c.user.login.toLowerCase().includes('claude') ||
@@ -890,13 +896,13 @@ jobs:
 
       - name: Collect review comments
         # 每个 review 腿把结果写成带 run_id+attempt+slug 标记的 PR 评论；这里取回同 run
-        # 同 attempt 的评论，还原成 ./claude-reviews/<slug>.md，后续汇总逻辑不变。
+        # 的所有 attempt，由 collector 按 slug 取最高 attempt 拼接，这样「只重跑失败的
+        # leg / 只重跑 summarize」也能拿到上一 attempt 的评论。
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
           RUN_ID: ${{ github.run_id }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           command -v python3 >/dev/null || {
@@ -904,9 +910,9 @@ jobs:
             exit 1
           }
           mkdir -p ./claude-reviews
-          echo "Collecting multi-model review comments for run ${RUN_ID} attempt ${RUN_ATTEMPT}"
+          echo "Collecting multi-model review comments for run ${RUN_ID}"
           gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- gatellm-code-review:multi:${RUN_ID}:${RUN_ATTEMPT}:\"))) | {body}" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- gatellm-code-review:multi:${RUN_ID}:\"))) | {body}" \
           | python3 -X utf8 ./.gatellm-code-review/scripts/collect-review-comments.py ./claude-reviews
 
       - name: Verify review outputs
@@ -953,11 +959,17 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const prNumber = context.payload.pull_request?.number ?? context.payload.issue?.number;
-            const { data: comments } = await github.rest.issues.listComments({
-              owner,
-              repo,
-              issue_number: prNumber,
-            });
+            // Paginate: the comment handoff adds several comments per run, so a
+            // busy PR quickly exceeds the unpaginated 30-comment default.
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              {
+                owner,
+                repo,
+                issue_number: prNumber,
+                per_page: 100,
+              },
+            );
             const runId = String(context.runId);
             const currentLegMarker = `<!-- gatellm-code-review:multi:${runId}:`;
             const claudeComments = comments.filter(
@@ -1212,7 +1224,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
           RUN_ID: ${{ github.run_id }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           summary_marker="<!-- gatellm-code-review:summary:${RUN_ID} -->"
@@ -1223,17 +1234,19 @@ jobs:
             echo "::warning::no summary marker found for run ${RUN_ID}; keeping per-leg review comments"
             exit 0
           fi
-          echo "Deleting leg comments for run ${RUN_ID} attempt ${RUN_ATTEMPT} (summary posted)"
-          # Only this run+attempt's markers: pull_request and issue_comment runs
-          # use different concurrency groups, so an older run id can still be in
+          echo "Deleting leg comments for run ${RUN_ID} (summary posted)"
+          # All attempts of this run: a partial re-run posts some legs at a
+          # newer attempt, and they are all superseded by the summary. Only
+          # this run's markers: pull_request and issue_comment runs use
+          # different concurrency groups, so an older run id can still be in
           # flight and must keep its comments until it collects them. Stale legs
           # from cancelled/failed runs are folded away by the minimize step.
           #
           # Resolve the IDs first, then delete: paginating while deleting shifts
           # positions and can skip comments across a page boundary.
-          ids_file="$RUNNER_TEMP/leg-comment-ids-${RUN_ID}-${RUN_ATTEMPT}.txt"
+          ids_file="$RUNNER_TEMP/leg-comment-ids-${RUN_ID}.txt"
           gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- gatellm-code-review:multi:${RUN_ID}:${RUN_ATTEMPT}:\"))) | .id" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"<!-- gatellm-code-review:multi:${RUN_ID}:\"))) | .id" \
             > "$ids_file"
           while IFS= read -r id; do
             [ -n "$id" ] || continue

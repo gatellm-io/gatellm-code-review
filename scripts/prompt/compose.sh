@@ -4,8 +4,10 @@
 # Engine-neutral on purpose: it owns the parts that are not provider specific
 # (context loading, language requirement, the caller's review prompt, and the
 # per-mode delivery instruction). Today only the dsh engine calls it; the
-# Claude Code path keeps its prompt inline in the YAML so GHES users never need
-# this repository's source checked out.
+# Single-model Claude Code keeps its prompt inline in the YAML, so GHES users
+# never need this repository's source checked out. Multi-model review does need
+# it: the summarize job checks the workflow repository out for the comment
+# collector (see README "GitHub Enterprise Server").
 #
 # Environment (all values arrive through `env:`, never through shell
 # interpolation, so a prompt or a PR title cannot inject commands):

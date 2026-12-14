@@ -651,12 +651,54 @@ printf '%s\n' \
   | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
 assert_eq "collect: a missing middle part fails the step" 1 "$?"
 assert_contains "collect: the gap is reported" "$(cat "$tmpdir/out")" \
-  "missing review part(s) for model-c: 2"
+  "missing review part(s) for model-c at attempt 1: 2"
 if [ -e "$collect_dir/model-c.md" ]; then
   bad "collect: a truncated review must not be written"
 else
   ok "collect: a truncated review is not written"
 fi
+
+# A re-run reposts a leg at a higher attempt; only that attempt may be used.
+printf '%s\n' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-e:2 -->\nOLD-TWO"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:1:model-e:1 -->\nOLD-ONE"}' \
+  '{"body":"<!-- gatellm-code-review:multi:123:2:model-e:1 -->\nNEW"}' \
+  | "$PY" "$COLLECT" "$collect_dir" > "$tmpdir/out" 2>&1
+assert_eq "collect: a re-run leg is accepted" 0 "$?"
+assert_eq "collect: the highest attempt wins without mixing parts" "NEW" \
+  "$(cat "$collect_dir/model-e.md")"
+
+# The collector's input contract: one compact JSON object per line, as emitted
+# by `gh api --jq '.[] | {body}'`. A >60000-char UTF-8 body split at the same
+# boundary the posting step uses must rejoin byte-for-byte.
+roundtrip=$("$PY" - "$COLLECT" "$tmpdir" <<'PY'
+import json, pathlib, subprocess, sys
+collect, tmp = sys.argv[1:3]
+text = ("第一行 ✓ 🚀\n" * 6000) + "tail"
+limit = 60000
+parts = [text[i:i + limit] for i in range(0, len(text), limit)]
+lines = [
+    json.dumps(
+        {"body": f"<!-- gatellm-code-review:multi:999:3:big:{i} -->\n{part}"},
+        ensure_ascii=False,
+    )
+    for i, part in enumerate(parts, 1)
+]
+out = pathlib.Path(tmp, "collect-roundtrip")
+proc = subprocess.run(
+    [sys.executable, collect, str(out)],
+    input="\n".join(lines) + "\n",
+    text=True,
+    capture_output=True,
+)
+if proc.returncode != 0:
+    print(f"exit {proc.returncode}: {proc.stderr.strip()}")
+else:
+    got = (out / "big.md").read_text(encoding="utf-8")
+    print("ok" if got == text else f"mismatch {len(got)} != {len(text)}")
+PY
+)
+assert_eq "collect: a >60000-char UTF-8 review round-trips" "ok" "$roundtrip"
 
 # ==========================================================================
 echo "== GitHub wiring =="
@@ -926,10 +968,14 @@ if workflow_text.count(author_filter) != 3:
 else:
     ok("workflow: collect/summary/delete only match bot-authored comments")
 
-if "multi:${RUN_ID}:${RUN_ATTEMPT}:" not in workflow_text:
-    fail("workflow: run id + attempt are not interpolated into the marker filters")
+if "multi:{run_id}:{run_attempt}:{slug}:{i}" not in workflow_text:
+    fail("workflow: posted markers do not carry the run attempt")
+elif "multi:${RUN_ID}:" not in workflow_text:
+    fail("workflow: collection/deletion are not scoped to the run id")
+elif "multi:${RUN_ID}:${RUN_ATTEMPT}:" in workflow_text:
+    fail("workflow: collection/deletion filter by attempt, breaking partial re-runs")
 else:
-    ok("workflow: markers are scoped to the run id and attempt")
+    ok("workflow: markers carry the attempt; collect/delete scope the run only")
 
 collector_text = open(os.path.join(os.path.dirname(action), "scripts/collect-review-comments.py"), encoding="utf-8").read()
 if "[A-Za-z0-9][A-Za-z0-9._-]*" not in collector_text:
@@ -944,14 +990,14 @@ elif "steps.summarize_1.outcome == 'success'" not in delete_step or "steps.summa
     fail("workflow: leg-comment deletion is not gated on a successful summary")
 elif "gatellm-code-review:summary:" not in delete_step or 'summary_count' not in delete_step:
     fail("workflow: leg-comment deletion does not verify that a summary marker was posted")
-elif "multi:${RUN_ID}:${RUN_ATTEMPT}:" not in delete_step:
-    fail("workflow: leg-comment sweep is not limited to this run+attempt")
+elif "multi:${RUN_ID}:" not in delete_step:
+    fail("workflow: leg-comment sweep is not limited to this run")
 elif ' -le "$RUN_ID"' in delete_step:
     fail("workflow: sweep also touches older runs that may still be collecting their comments")
 elif "> \"$ids_file\"" not in delete_step or "done < \"$ids_file\"" not in delete_step:
     fail("workflow: comment IDs are not resolved before deleting (pagination can skip IDs)")
 else:
-    ok("workflow: leg comments for this run+attempt are listed first, then deleted")
+    ok("workflow: all attempts of this run are listed first, then deleted")
 
 if '<!-- gatellm-code-review:summary:${{ github.run_id }} -->' not in workflow_text:
     fail("workflow: summarize prompt does not ask for the summary marker")
@@ -962,8 +1008,10 @@ else:
 
 if "currentLegMarker" not in workflow_text:
     fail("workflow: minimize step does not exclude current-run leg comments")
+elif workflow_text.count("github.paginate(") < 2:
+    fail("workflow: minimize steps list only the first page of comments")
 else:
-    ok("workflow: minimize step leaves current-run leg comments visible until the summary")
+    ok("workflow: minimize leaves current-run legs visible and paginates all comments")
 
 compose_text = open("scripts/prompt/compose.sh").read()
 if 'contains("<!-- gatellm-code-review:multi:") | not' not in workflow_text:
