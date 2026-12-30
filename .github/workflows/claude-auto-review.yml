@@ -156,6 +156,7 @@ jobs:
       engine: ${{ steps.plan.outputs.engine }}
       is_fork: ${{ steps.plan.outputs.is_fork }}
       handoff_blocked: ${{ steps.plan.outputs.handoff_blocked }}
+      head_sha: ${{ steps.pr_head.outputs.sha }}
     steps:
       - name: Resolve model matrix & check PR size
         id: plan
@@ -292,6 +293,41 @@ jobs:
             } else {
               core.setOutput('too_large', 'false');
             }
+
+      # NOTE: this script is duplicated in action.yml's `pr_head` step.
+      # tests/pr-head-checkout.sh asserts both copies are identical; edit both
+      # together. Resolved once here so every model leg and the summarize job
+      # check out the same commit.
+      - name: Resolve PR head for comment triggers
+        id: pr_head
+        if: github.event_name == 'issue_comment' && steps.plan.outputs.too_large != 'true'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            // An issue_comment payload carries no pull_request, so a checkout
+            // without an explicit ref lands on the default branch instead of the
+            // PR head. Ask the API for the head sha and pass it to the checkout.
+            const issue = context.payload.issue;
+            if (!issue?.pull_request) {
+              core.setFailed('issue_comment on an issue that is not a pull request: there is no PR head to check out.');
+              return;
+            }
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: issue.number,
+            });
+            // Never check out a fork's head on a comment trigger: both engines
+            // refuse fork PRs, and issue_comment is outside actions/checkout's
+            // fork guard. A null head repo means the fork was deleted. Leaving
+            // sha unset keeps the default branch, as this path did before.
+            const baseFullName = `${context.repo.owner}/${context.repo.repo}`;
+            if (!pr.head?.repo || pr.head.repo.full_name !== baseFullName) {
+              core.notice(`PR #${issue.number} head is not a branch of ${baseFullName}; keeping the default branch checkout.`);
+              return;
+            }
+            core.setOutput('sha', pr.head.sha);
+            core.info(`PR #${issue.number} head: ${pr.head.sha}`);
 
       - name: Require python3 for the multi-model handoff
         # The comment handoff uses python3 for collection and truncation; fail
@@ -440,6 +476,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          # Empty on pull_request events (default merge ref) and for fork PR
+          # comment triggers; set to the PR head for same-repo issue_comment.
+          ref: ${{ needs.setup.outputs.head_sha }}
           fetch-depth: 1
 
       - name: Minimize old Claude comments
@@ -955,6 +994,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          # Same ref as the review job: the PR head on comment triggers.
+          ref: ${{ needs.setup.outputs.head_sha }}
           fetch-depth: 1
 
       # Needed by every multi-model run, not only dsh: the collector lives in

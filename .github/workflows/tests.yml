@@ -66,3 +66,18 @@ jobs:
             export BASH_BIN=bash
           fi
           "$BASH_BIN" tests/dsh-engine.sh
+
+  pr-head-checkout:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Run PR head checkout tests
+        run: bash tests/pr-head-checkout.sh
