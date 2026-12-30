@@ -229,6 +229,12 @@ The setup job decides the mode based on the parsed `models` count:
 
 > The composite action is always single-model mode, equivalent to `mode=single`.
 
+### Checked-out commit
+
+- `pull_request` events: the checkout keeps the default merge ref (unchanged).
+- `issue_comment` events: the payload carries no `pull_request`, so a "Resolve PR head for comment triggers" step looks the PR up through the API and the checkout pins that head sha (in the reusable workflow the `setup` job resolves it once into the `head_sha` output, which the review and summarize checkouts use). This is what makes the `dsh` engine and the multi-model `claude-code` legs review the PR code on `@claude` follow-ups; single-model `claude-code` with `track_progress: true` re-checks out the PR branch itself.
+- Fork PR comments: the head sha is not resolved and the default branch is checked out; both engines refuse fork PRs on comment triggers anyway. If the lookup fails, the step fails instead of silently reviewing the default branch.
+
 ### PR changed-lines threshold
 
 - `max_lines > 0`: skip review if PR `additions + deletions` exceeds this value; manual re-run skips the threshold check.

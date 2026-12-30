@@ -305,14 +305,48 @@ runs:
         fi
         echo "CLAUDE_CODE_MAX_OUTPUT_TOKENS=${CLAUDE_CODE_MAX_OUTPUT_TOKENS}" >> "$GITHUB_ENV"
 
+    # NOTE: this script is duplicated in the reusable workflow's `pr_head` step
+    # (setup job). tests/pr-head-checkout.sh asserts both copies are identical;
+    # edit both together.
+    - name: Resolve PR head for comment triggers
+      id: pr_head
+      if: steps.check.outputs.too_large != 'true' && github.event_name == 'issue_comment'
+      uses: actions/github-script@v9
+      with:
+        script: |
+          // An issue_comment payload carries no pull_request, so a checkout
+          // without an explicit ref lands on the default branch instead of the
+          // PR head. Ask the API for the head sha and pass it to the checkout.
+          const issue = context.payload.issue;
+          if (!issue?.pull_request) {
+            core.setFailed('issue_comment on an issue that is not a pull request: there is no PR head to check out.');
+            return;
+          }
+          const { data: pr } = await github.rest.pulls.get({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            pull_number: issue.number,
+          });
+          // Never check out a fork's head on a comment trigger: both engines
+          // refuse fork PRs, and issue_comment is outside actions/checkout's
+          // fork guard. A null head repo means the fork was deleted. Leaving
+          // sha unset keeps the default branch, as this path did before.
+          const baseFullName = `${context.repo.owner}/${context.repo.repo}`;
+          if (!pr.head?.repo || pr.head.repo.full_name !== baseFullName) {
+            core.notice(`PR #${issue.number} head is not a branch of ${baseFullName}; keeping the default branch checkout.`);
+            return;
+          }
+          core.setOutput('sha', pr.head.sha);
+          core.info(`PR #${issue.number} head: ${pr.head.sha}`);
+
     - name: Checkout repository
       if: steps.check.outputs.too_large != 'true'
       uses: actions/checkout@v7
       with:
-        # For issue_comment events, default checkout pulls the default branch (no PR changes).
-        # Explicitly checkout PR head sha so the working tree has the PR's actual code.
-        # For pull_request events, this is equivalent (head sha); for non-PR events, fallback to github.ref.
-        ref: ${{ github.event.pull_request.head.sha || github.ref }}
+        # pull_request: the head sha. issue_comment: filled by the step above
+        # (empty for fork PRs, which keep the default branch). Other events
+        # fall back to github.ref.
+        ref: ${{ github.event.pull_request.head.sha || steps.pr_head.outputs.sha || github.ref }}
         fetch-depth: 1
 
     - name: Minimize old Claude comments
